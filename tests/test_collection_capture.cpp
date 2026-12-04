@@ -63,9 +63,13 @@ int main(int argc, char** argv) {
         const auto first = capture(temp.path(), readPose);
         require(first.complete && QFileInfo::exists(first.path), "valid capture incomplete");
         require(QFileInfo(first.path).dir().dirName() == "2026-11-03", "capture date changed");
-        require(QRegularExpression("^capture_20261103_235959_999_[0-9a-f]{8}_fused\\.png$")
+        require(QRegularExpression("^capture_20261103_235959_999_[0-9a-f]{8}_fused\\.jpg$")
                     .match(QFileInfo(first.path).fileName()).hasMatch(), "existing filename format changed");
-        require(cv::imread(first.path.toStdString()).size() == cv::Size(32, 32), "PNG invalid");
+        require(cv::imread(first.path.toStdString()).size() == cv::Size(32, 32), "JPG invalid");
+        QFile jpg(first.path);
+        require(jpg.open(QIODevice::ReadOnly) && jpg.read(2) == QByteArray::fromHex("ffd8"),
+                "default image is not JPEG encoded");
+        jpg.close();
         const auto json = record(jsonPath(first.path));
         require(json.size() == 6 && json["x"].toDouble() == 100 && json["rz"].toDouble() == 0,
                 "existing six-field pose format changed");
@@ -100,7 +104,7 @@ int main(int argc, char** argv) {
             // Let the image commit, then prevent its pose sidecar from committing.
             QDir day(QDir(brokenRoot).filePath("2026-11-03"));
             for (int i = 0; i < 5000; ++i) {
-                const auto images = day.entryList({"*.png"}, QDir::Files);
+                const auto images = day.entryList({"*.jpg"}, QDir::Files);
                 if (!images.isEmpty()) {
                     require(QDir().mkdir(jsonPath(day.filePath(images[0]))), "cannot block metadata path");
                     return pose;
@@ -120,14 +124,14 @@ int main(int argc, char** argv) {
         const auto corrected = collection::captureAndSave(camera, temp.path(), time, {5000,8500}, maps, readPose, cancelled);
         const QDir day(QDir(temp.path()).filePath("2026-11-03"));
         QString filename = QFileInfo(corrected.path).fileName();
-        filename.replace("_undistorted.png", ".png");
+        filename.replace("_undistorted.jpg", ".jpg");
         const QString raw = day.filePath("raw/" + filename);
         require(corrected.complete && QFileInfo(corrected.path).dir().absolutePath() == day.filePath("undistorted") &&
-                corrected.path.endsWith("_fused_undistorted.png") && QFileInfo::exists(raw) &&
+                corrected.path.endsWith("_fused_undistorted.jpg") && QFileInfo::exists(raw) &&
                 record(jsonPath(raw)) == record(jsonPath(corrected.path)) &&
                 QFileInfo::exists(corrected.path.left(corrected.path.size()-4) + ".pixel_frame.json"),
                 "undistorted/raw pair or metadata format changed");
-        require(day.entryList({"*.png"}, QDir::Files).size() > 0 &&
+        require(day.entryList({"*.jpg"}, QDir::Files).size() > 0 &&
                 !QFileInfo::exists(day.filePath(filename)) &&
                 QFileInfo::exists(day.filePath("raw/T_base_flange.json")) &&
                 QFileInfo::exists(day.filePath("undistorted/T_base_flange.json")),
@@ -137,21 +141,26 @@ int main(int argc, char** argv) {
             {5000,8500}, maps, readPose, cancelled, {}, {"P01", false});
         const QDir configuredDay(QDir(configuredRoot).filePath("2026-11-03"));
         require(correctedOnly.complete && correctedOnly.path == configuredDay.filePath(
-                    "undistorted/capture_20261103_235959_999_P01_fused_undistorted.png") &&
+                    "undistorted/capture_20261103_235959_999_P01_fused_undistorted.jpg") &&
                 QFileInfo::exists(jsonPath(correctedOnly.path)) &&
                 QFileInfo::exists(correctedOnly.path.left(correctedOnly.path.size() - 4) + ".pixel_frame.json") &&
                 !QFileInfo::exists(configuredDay.filePath("raw")),
                 "corrected-only capture created an original or omitted a corrected record");
         const auto configuredPair = collection::captureAndSave(camera, configuredRoot, time,
             {5000,8500}, maps, readPose, cancelled, {}, {"P02", true});
-        const auto configuredRaw = configuredDay.filePath("raw/capture_20261103_235959_999_P02_fused.png");
+        const auto configuredRaw = configuredDay.filePath("raw/capture_20261103_235959_999_P02_fused.jpg");
         require(configuredPair.complete && QFileInfo::exists(configuredRaw) &&
                 record(jsonPath(configuredRaw)) == record(jsonPath(configuredPair.path)),
                 "checked RAW option did not save a matching original");
+        const auto differentFormat = collection::captureAndSave(camera, configuredRoot, time,
+            {5000,8500}, maps, readPose, cancelled, {}, {"P02", true, collection::ImageSaveFormat::Png});
+        require(!differentFormat.complete && differentFormat.path.isEmpty() &&
+                differentFormat.message.contains("图片文件已存在"),
+                "a different extension allowed a duplicate image stem");
         const auto noCorrection = collection::captureAndSave(camera, configuredRoot, time,
             {5000,8500}, {}, readPose, cancelled, {}, {"P03", false});
         require(noCorrection.complete && noCorrection.path == configuredDay.filePath(
-                    "capture_20261103_235959_999_P03_fused.png") && QFileInfo::exists(noCorrection.path),
+                    "capture_20261103_235959_999_P03_fused.jpg") && QFileInfo::exists(noCorrection.path),
                 "unchecked RAW option suppressed the only image without correction");
         int stage = 0;
         collection::ExposureCameraGate gate{
@@ -198,7 +207,7 @@ int main(int argc, char** argv) {
         const QString dualRoot = temp.filePath("dual-out");
         const auto dualBoth = collection::captureDualAndSave(
             cam1, cam2, dualRoot, time, {5000, 8500}, {6000, 9500},
-            maps, maps2, readPose, cancelled, {}, {"P01", true});
+            maps, maps2, readPose, cancelled, {}, {"P01", true, collection::ImageSaveFormat::Png});
         const QDir dualDay(QDir(dualRoot).filePath("2026-11-03"));
         const QString expectedCam1 = dualDay.filePath("cam1/undistorted/capture_20261103_235959_999_P01_fused_undistorted.png");
         const QString expectedCam2 = dualDay.filePath("cam2/undistorted/capture_20261103_235959_999_P01_fused_undistorted.png");
@@ -212,6 +221,10 @@ int main(int argc, char** argv) {
                 QFileInfo::exists(expectedCam1.left(expectedCam1.size() - 4) + ".pixel_frame.json") &&
                 QFileInfo::exists(expectedCam2.left(expectedCam2.size() - 4) + ".pixel_frame.json"),
                 "dual paired output layout or metadata mismatch");
+        QFile png(expectedCam1);
+        require(png.open(QIODevice::ReadOnly) && png.read(8) == QByteArray::fromHex("89504e470d0a1a0a"),
+                "selected PNG is not losslessly encoded as PNG");
+        png.close();
         cam1.acquiring = {};
         cam2.acquiring = {};
 
@@ -241,7 +254,7 @@ int main(int argc, char** argv) {
         conflict.close();
         const auto dualWriteFail = collection::captureDualAndSave(
             cam1, cam2, dualRoot, time, {5000, 8500}, {6000, 9500},
-            maps, maps2, readPose, cancelled, {}, {"P03", true});
+            maps, maps2, readPose, cancelled, {}, {"P03", true, collection::ImageSaveFormat::Png});
         require(!dualWriteFail.complete && dualWriteFail.path1.isEmpty() && dualWriteFail.path2.isEmpty() &&
                 dualWriteFail.message.contains("图片文件已存在"),
                 "cam2 PNG collision did not report an incomplete pair");
@@ -258,7 +271,7 @@ int main(int argc, char** argv) {
             cam1, cam2, dualRoot, time, {5000, 8500}, {6000, 9500},
             {}, {}, []() -> std::array<double, 6> { throw std::runtime_error("RPC timeout"); },
             cancelled, {}, {"P04", false});
-        require(!dualNoPose.complete && !dualNoPose.path1.isEmpty() && !dualNoPose.path2.isEmpty() &&
+        require(!dualNoPose.complete && dualNoPose.path1.endsWith(".jpg") && dualNoPose.path2.endsWith(".jpg") &&
                 record(jsonPath(dualNoPose.path1))["x"].isNull() &&
                 record(jsonPath(dualNoPose.path2))["x"].isNull(),
                 "dual pose RPC failure did not degrade to null or reported complete");
@@ -270,7 +283,7 @@ int main(int argc, char** argv) {
         require(QDir().mkdir(blockedPose), "cannot block cam2 pose sidecar");
         const auto dualPoseWriteFail = collection::captureDualAndSave(
             cam1, cam2, dualRoot, time, {5000, 8500}, {6000, 9500},
-            maps, maps2, readPose, cancelled, {}, {"P05", true});
+            maps, maps2, readPose, cancelled, {}, {"P05", true, collection::ImageSaveFormat::Png});
         require(!dualPoseWriteFail.complete && dualPoseWriteFail.path1 == poseFailureCam1 &&
                 dualPoseWriteFail.path2 == poseFailureCam2 &&
                 dualPoseWriteFail.message.contains("相机 2：法兰位姿文件保存失败"),

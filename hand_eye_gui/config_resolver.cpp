@@ -276,6 +276,12 @@ CollectionConfig resolveCollectionConfig(const cv::FileStorage& fs,
                                          const CollectionConfig& defaults) {
     CollectionConfig out = defaults;
     out.warnings.clear();
+    const auto imageFormat = fs["image_save_format"];
+    if (!imageFormat.empty()) {
+        const auto format = collection::parseImageSaveFormat(imageFormat.isString() ? imageFormat.string() : "");
+        if (format) out.image_save_format = *format;
+        else out.warnings.push_back("image_save_format 应为 jpg 或 png，使用默认保存格式");
+    }
     const auto projection = fs["undistortion_projection"];
     if (!projection.empty()) {
         out.projection = collection::parsePixelProjection(projection.isString() ? projection.string() : "");

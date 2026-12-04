@@ -20,18 +20,24 @@ struct CameraOutputLayout {
     QString correctedPath;
 };
 
-CameraOutputLayout prepareCameraOutputLayout(const QString& baseDir, const QString& filename,
-    const std::shared_ptr<const UndistortionMaps>& undistortion, bool requestedSaveOriginal) {
+QString captureStem(const QDateTime& time, const QString& pointLabel) {
+    const auto label = pointLabel.isEmpty()
+        ? QUuid::createUuid().toString(QUuid::WithoutBraces).left(8) : pointLabel;
+    return "capture_" + time.toString("yyyyMMdd_HHmmss_zzz") + "_" + label + "_fused";
+}
+
+CameraOutputLayout prepareCameraOutputLayout(const QString& baseDir, const QString& stem,
+    const std::shared_ptr<const UndistortionMaps>& undistortion, const CaptureNaming& naming) {
     CameraOutputLayout layout;
-    layout.saveOriginal = !undistortion || requestedSaveOriginal;
+    layout.saveOriginal = !undistortion || naming.saveOriginal;
     const QString rawDirectory = undistortion ? QDir(baseDir).filePath("raw") : baseDir;
     const QString correctedDirectory = QDir(baseDir).filePath("undistorted");
     if ((layout.saveOriginal && !QDir().mkpath(rawDirectory)) ||
         (undistortion && !QDir().mkpath(correctedDirectory)))
         throw std::runtime_error("无法创建图片保存子目录");
-    layout.rawPath = QDir(rawDirectory).filePath(filename);
-    layout.correctedPath = QDir(correctedDirectory).filePath(
-        filename.left(filename.size() - 4) + "_undistorted.png");
+    const QString suffix = QStringLiteral(".") + imageFileExtension(naming.format);
+    layout.rawPath = QDir(rawDirectory).filePath(stem + suffix);
+    layout.correctedPath = QDir(correctedDirectory).filePath(stem + "_undistorted" + suffix);
     return layout;
 }
 
@@ -127,23 +133,11 @@ CaptureResult captureAndSave(AICamera& camera, const QString& outputDirectory,
         const cv::Mat corrected = undistortion ? undistortion->apply(fused) : cv::Mat();
         checkCancelled();
         const QString directory = QDir(outputDirectory).filePath(captureTime.toString("yyyy-MM-dd"));
-        if (!QDir().mkpath(directory)) throw std::runtime_error("无法创建图片保存目录");
-        const auto label = naming.pointLabel.isEmpty()
-            ? QUuid::createUuid().toString(QUuid::WithoutBraces).left(8) : naming.pointLabel;
-        const bool saveOriginal = !undistortion || naming.saveOriginal;
-        const QString filename = "capture_" +
-            captureTime.toString("yyyyMMdd_HHmmss_zzz") + "_" +
-            label + "_fused.png";
-        const QString rawDirectory = undistortion ? QDir(directory).filePath("raw") : directory;
-        const QString correctedDirectory = QDir(directory).filePath("undistorted");
-        if ((saveOriginal && !QDir().mkpath(rawDirectory)) || (undistortion && !QDir().mkpath(correctedDirectory)))
-            throw std::runtime_error("无法创建图片保存子目录");
-        const QString rawPath = QDir(rawDirectory).filePath(filename);
-        const QString correctedPath = QDir(correctedDirectory).filePath(
-            filename.left(filename.size() - 4) + "_undistorted.png");
+        const auto layout = prepareCameraOutputLayout(directory, captureStem(captureTime, naming.pointLabel),
+                                                       undistortion, naming);
         checkCancelled();
-        result.path = saveCaptureImages(fused, corrected, rawPath, correctedPath, saveOriginal);
-        result.message = undistortion ? (saveOriginal ? "多曝光融合及去畸变完成，校正图与原始图已保存"
+        result.path = saveCaptureImages(fused, corrected, layout.rawPath, layout.correctedPath, layout.saveOriginal);
+        result.message = undistortion ? (layout.saveOriginal ? "多曝光融合及去畸变完成，校正图与原始图已保存"
                                                       : "多曝光融合及去畸变完成，校正图已保存")
                                      : "多曝光融合完成，图片已保存";
         // Keep manual captures even when pose/metadata fails; automatic motion
@@ -153,7 +147,7 @@ CaptureResult captureAndSave(AICamera& camera, const QString& outputDirectory,
             const bool valid = readFlangeFromFuture(poseRead, pose, poseError);
             QStringList warnings;
             const auto metaErr = recordSingleCameraMetadata(
-                result.path, rawPath, undistortion, saveOriginal, valid ? pose.data() : nullptr);
+                result.path, layout.rawPath, undistortion, layout.saveOriginal, valid ? pose.data() : nullptr);
             if (!metaErr.isEmpty()) warnings << metaErr;
             if (!poseError.isEmpty()) warnings << poseError;
             result.complete = valid && warnings.isEmpty();
@@ -261,13 +255,9 @@ DualCaptureResult captureDualAndSave(
         const QString cam2Dir = QDir(dateDir).filePath("cam2");
         if (!QDir().mkpath(cam1Dir) || !QDir().mkpath(cam2Dir))
             throw std::runtime_error("无法创建双相机图片保存目录");
-        const auto label = naming.pointLabel.isEmpty()
-            ? QUuid::createUuid().toString(QUuid::WithoutBraces).left(8) : naming.pointLabel;
-        const QString filename = "capture_" +
-            captureTime.toString("yyyyMMdd_HHmmss_zzz") + "_" +
-            label + "_fused.png";
-        const auto layout1 = prepareCameraOutputLayout(cam1Dir, filename, undistortion1, naming.saveOriginal);
-        const auto layout2 = prepareCameraOutputLayout(cam2Dir, filename, undistortion2, naming.saveOriginal);
+        const QString stem = captureStem(captureTime, naming.pointLabel);
+        const auto layout1 = prepareCameraOutputLayout(cam1Dir, stem, undistortion1, naming);
+        const auto layout2 = prepareCameraOutputLayout(cam2Dir, stem, undistortion2, naming);
         checkCancelled();
 
         const QString path1 = saveCaptureImages(fused1, corrected1, layout1.rawPath, layout1.correctedPath, layout1.saveOriginal);
