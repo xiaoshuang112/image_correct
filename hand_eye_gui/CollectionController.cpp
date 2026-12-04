@@ -341,6 +341,7 @@ void CollectionController::loadConfigYaml()
 
     m_robotIp = QString::fromStdString(collectionConfig.robot_ip);
     m_projection = collectionConfig.projection;
+    m_imageSaveFormat = collectionConfig.image_save_format;
     m_robotSpeedMmS = collectionConfig.robot_speed_mm_s;
     m_ninePointOffsetXMm = collectionConfig.nine_point_offset_x_mm;
     m_ninePointOffsetYMm = collectionConfig.nine_point_offset_y_mm;
@@ -394,6 +395,7 @@ void CollectionController::loadConfigYaml()
                         {"camera", m_cameraIp},
                         {"camera_profile", m_cameraProfile},
                         {"undistortion_projection", undistortionProjection()},
+                        {"image_save_format", imageSaveFormat()},
                         {"resolution_w", QString::number(m_previewWidth)},
                         {"resolution_h", QString::number(m_previewHeight)},
                         {"camera_exposure_us", QString::number(m_cameraExposureUs)},

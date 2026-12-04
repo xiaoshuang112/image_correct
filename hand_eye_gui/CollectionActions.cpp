@@ -493,6 +493,7 @@ void CollectionController::startCapture(CaptureMode mode, double xMm, double yMm
     const auto pendingPreview = m_previewFuture;
     const auto pendingHealthProbe = m_healthProbeFuture;
     const int speed = m_robotSpeedMmS;
+    const auto imageFormat = m_imageSaveFormat;
     const auto undistortion = m_undistortionMaps;
     const auto undistortion2 = m_undistortionMaps2;
     const auto handle = m_robotHandle;
@@ -509,7 +510,7 @@ void CollectionController::startCapture(CaptureMode mode, double xMm, double yMm
     try {
         m_collectionThread = std::thread([this, camera, camera2, undistortion, undistortion2, handle, readPose, shutterTime,
                                          output, exposures, exposures2, ninePoints, automatic, configured, dual, task, xMm, yMm, yawOffsets,
-                                         angleToleranceDeg, offsets = std::move(offsets), saveOriginal,
+                                         angleToleranceDeg, offsets = std::move(offsets), saveOriginal, imageFormat,
                                          session, sampleTcp, speed, pendingPreview, pendingHealthProbe] {
             // Drain any in-flight preview or health probe before using the cameras for capture.
             if (pendingPreview.valid()) pendingPreview.wait();
@@ -536,17 +537,18 @@ void CollectionController::startCapture(CaptureMode mode, double xMm, double yMm
             if (automatic) m_robotStopUnconfirmed = true;
             try {
                 if (!automatic) {
+                    const collection::CaptureNaming naming{{}, true, imageFormat};
                     if (dual) {
                         if (!camera2) throw std::runtime_error("相机 2 未连接");
                         const auto result = collection::captureDualAndSave(
                             *camera, *camera2, output, shutterTime, exposures, exposures2,
-                            undistortion, undistortion2, readPose, m_cancelRequested, gate);
+                            undistortion, undistortion2, readPose, m_cancelRequested, gate, naming);
                         message = result.message;
                         path = result.path1;
                         path2 = result.path2;
                     } else {
                         const auto result = collection::captureAndSave(*camera, output, shutterTime,
-                            exposures, undistortion, readPose, m_cancelRequested, gate);
+                            exposures, undistortion, readPose, m_cancelRequested, gate, naming);
                         message = result.message;
                         path = result.path;
                     }
@@ -633,14 +635,13 @@ void CollectionController::startCapture(CaptureMode mode, double xMm, double yMm
                                 throw std::runtime_error("实际位姿偏离本次拍摄目标");
                             progress(pointProgress(point) + " · 正在采集及保存");
                             const auto shotTime = QDateTime::currentDateTime();
+                            const collection::CaptureNaming naming{
+                                configured ? fileLabels[point] : QString{}, !configured || saveOriginal, imageFormat};
                             if (dual) {
-                                const QString label = configured ? fileLabels[point] : QString{};
                                 const auto result = collection::captureDualAndSave(
                                     *camera, *camera2, output, configured ? shutterTime : shotTime,
                                     exposures, exposures2, undistortion, undistortion2, readPose,
-                                    m_cancelRequested, gate,
-                                    configured ? collection::CaptureNaming{label, saveOriginal}
-                                               : collection::CaptureNaming{});
+                                    m_cancelRequested, gate, naming);
                                 if (!result.path1.isEmpty() && !result.path2.isEmpty()) {
                                     ++saved;
                                     QMetaObject::invokeMethod(this, [this, p1 = result.path1, p2 = result.path2] {
@@ -659,8 +660,7 @@ void CollectionController::startCapture(CaptureMode mode, double xMm, double yMm
                                 if (!result.complete) throw std::runtime_error(result.message.toStdString());
                             } else {
                                 const auto result = collection::captureAndSave(*camera, output, configured ? shutterTime : shotTime,
-                                    exposures, undistortion, readPose, m_cancelRequested, gate,
-                                    configured ? collection::CaptureNaming{fileLabels[point], saveOriginal} : collection::CaptureNaming{});
+                                    exposures, undistortion, readPose, m_cancelRequested, gate, naming);
                                 if (!result.path.isEmpty()) {
                                     ++saved;
                                     QMetaObject::invokeMethod(this, [this, image = result.path] { recordCapture(image); }, Qt::QueuedConnection);

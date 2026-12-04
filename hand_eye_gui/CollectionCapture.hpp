@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cameras/AICamera.hpp"
+#include "ImageSaveFormat.hpp"
 #include <QDateTime>
 #include <QString>
 #include <array>
@@ -29,6 +30,7 @@ struct ExposureCameraGate {
 struct CaptureNaming {
     QString pointLabel;
     bool saveOriginal = true;
+    ImageSaveFormat format = ImageSaveFormat::Jpg;
 };
 
 CaptureResult captureAndSave(AICamera& camera, const QString& outputDirectory,
