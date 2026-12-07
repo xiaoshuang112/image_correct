@@ -23,6 +23,7 @@
 
 #include "cameras/AICamera.hpp"
 #include "RobotMotionLimits.hpp"
+#include "ImageSaveFormat.hpp"
 #include "TeachMotion.hpp"
 #include "robotapi.h"
 #include "basestruct.h"
@@ -94,6 +95,7 @@ class CollectionController : public QObject
     Q_PROPERTY(bool undistortion2Enabled READ undistortion2Enabled NOTIFY collectionChanged)
     Q_PROPERTY(QString undistortion2Status READ undistortion2Status NOTIFY collectionChanged)
     Q_PROPERTY(QString undistortionProjection READ undistortionProjection NOTIFY collectionChanged)
+    Q_PROPERTY(QString imageSaveFormat READ imageSaveFormat NOTIFY collectionChanged)
     Q_PROPERTY(QStringList tcpNames READ tcpNames NOTIFY tcpToolsChanged)
     Q_PROPERTY(QString selectedTcp READ selectedTcp WRITE setSelectedTcp NOTIFY tcpToolsChanged)
     Q_PROPERTY(QString ninePointProgress READ ninePointProgress NOTIFY collectionChanged)
@@ -144,6 +146,7 @@ public:
     bool undistortion2Enabled() const { return bool(m_undistortionMaps2); }
     QString undistortion2Status() const { return undistortionDescription(2); }
     QString undistortionProjection() const { return QString::fromLatin1(collection::pixelProjectionPolicy(m_projection)); }
+    QString imageSaveFormat() const { return QString::fromLatin1(collection::imageFileExtension(m_imageSaveFormat)); }
     Q_INVOKABLE void toggleUndistortion();
     Q_INVOKABLE void toggleUndistortion2();
     Q_INVOKABLE void togglePreviewCamera();
@@ -489,6 +492,7 @@ private:
     QString m_handEyePath;
     QString m_handEyePath2;
     collection::PixelProjection m_projection = collection::PixelProjection::Alpha1;
+    collection::ImageSaveFormat m_imageSaveFormat = collection::ImageSaveFormat::Jpg;
     QString m_undistortionStatus;
     QString m_undistortion2Status;
     std::shared_ptr<const collection::UndistortionCalibration> m_undistortionCalibration;

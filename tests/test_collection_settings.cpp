@@ -95,6 +95,11 @@ void testCollectionSettings() {
     CollectionController controller;
     CollectionSettingsTestAccess::initialize(controller, temporary.path());
     check(controller.robotSpeedMmS() == 10, "default movement speed changed");
+    CollectionSettingsTestAccess::reload(controller);
+    check(controller.imageSaveFormat() == "jpg", "config without image format must default to JPG");
+    check(!apply(controller, {{"imageSaveFormat", "bmp"}}).isEmpty() &&
+          readFile(path) == original && controller.imageSaveFormat() == "jpg",
+          "unsupported image format must not change config or controller");
     for (const char* invalid : {"0", "-1", "1001", "1.5", "nan", "inf", ""}) {
         check(!apply(controller, {{"robotSpeedMmS", invalid}}).isEmpty() && readFile(path) == original
               && controller.robotSpeedMmS() == 10, "invalid speed changed config or controller");
@@ -109,6 +114,12 @@ void testCollectionSettings() {
     check(controller.cameraIp() == "10.0.0.40" && controller.exposureList() == "25000,5000,8500"
           && readFile(path).contains("# production") && readFile(path).contains("camera_gain: 3"),
           "save preserves comments, other values and exposure order");
+    check(apply(controller, {{"imageSaveFormat", "png"}}).isEmpty() &&
+          readFile(path).contains("image_save_format: \"png\""), "PNG selection must persist");
+    CollectionController restoredFormat;
+    CollectionSettingsTestAccess::initialize(restoredFormat, temporary.path());
+    CollectionSettingsTestAccess::reload(restoredFormat);
+    check(restoredFormat.imageSaveFormat() == "png", "saved PNG selection must reload");
 
     auto camera = std::make_shared<SettingsCamera>();
     CollectionSettingsTestAccess::camera(controller, camera);

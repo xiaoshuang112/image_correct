@@ -20,6 +20,7 @@ Item {
     property string previewHeight: ""
     property string previewExposure: ""
     property string undistortionProjection: ""
+    property string imageSaveFormat: "jpg"
     readonly property var projectionPolicies: ["opencv_alpha1_v1", "square_pixels_v1"]
     property string camera2Ip: ""
     property string camera2Sn: ""
@@ -41,7 +42,7 @@ Item {
         return {cameraIp: cameraIp, robotIp: robotIp, robotSpeedMmS: robotSpeed,
             previewWidth: previewWidth, previewHeight: previewHeight,
             cameraExposureUs: previewExposure, exposureList: exposures.join(","),
-            undistortionProjection: undistortionProjection}
+            undistortionProjection: undistortionProjection, imageSaveFormat: imageSaveFormat}
     }
     readonly property var camera2Draft: {
         var dependency = revision
@@ -91,6 +92,7 @@ Item {
         previewWidth = String(controller.previewWidth); previewHeight = String(controller.previewHeight)
         previewExposure = String(controller.cameraExposureUs)
         undistortionProjection = controller.undistortionProjection
+        imageSaveFormat = controller.imageSaveFormat
         camera2Ip = controller.camera2Ip
         camera2Sn = controller.camera2Sn
         preview2Width = String(controller.preview2Width)
@@ -348,6 +350,19 @@ Item {
                             // TAB 2 - Storage
                             Column {
                                 id: storageSettings; visible: page.tab === 2; width: parent.width; spacing: 12
+                                RowLayout {
+                                    width: parent.width; spacing: 12
+                                    HmiText { text: "图片保存格式"; font.pixelSize: Theme.meta }
+                                    CompactSelector {
+                                        objectName: "imageSaveFormatSelector"
+                                        Layout.fillWidth: true
+                                        enabled: !page.locked
+                                        model: ["JPG", "PNG"]
+                                        currentIndex: page.imageSaveFormat === "png" ? 1 : 0
+                                        onActivated: page.imageSaveFormat = model[index].toLowerCase()
+                                    }
+                                }
+                                HmiText { width: parent.width; text: "JPG 文件较小，PNG 保留完整像素。"; font.pixelSize: Theme.micro; color: Theme.ink3; wrapMode: Text.WordWrap }
                                 Rectangle {
                                     width: parent.width; height: 38; radius: 6
                                     color: Theme.surfaceAlt; border.width: 1; border.color: Theme.hairline

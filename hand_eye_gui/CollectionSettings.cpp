@@ -52,6 +52,8 @@ void CollectionController::applySettings(const QVariantMap& values) {
     if (projection == collection::PixelProjection::Invalid)
         return fail("请选择有效的去畸变投影模式");
     const bool projectionChanged = projection != m_projection;
+    const auto imageFormat = collection::parseImageSaveFormat(text("imageSaveFormat", imageSaveFormat()).toStdString());
+    if (!imageFormat) return fail("图片保存格式须为 JPG 或 PNG");
     const QString cameraIp = text("cameraIp", m_cameraIp);
     const QString robotIp = text("robotIp", m_robotIp);
     const int robotSpeed = integer("robotSpeedMmS", m_robotSpeedMmS, collection::maximumRobotSpeedMmS);
@@ -78,6 +80,8 @@ void CollectionController::applySettings(const QVariantMap& values) {
     for (int exposure : exposures) exposureStrings << QString::number(exposure);
     const QString exposureList = exposureStrings.join(',');
     config_resolver::ConfigUpdates updates;
+    if (*imageFormat != m_imageSaveFormat)
+        updates["image_save_format"] = std::string(collection::imageFileExtension(*imageFormat));
     if (projectionChanged) updates["undistortion_projection"] = std::string(collection::pixelProjectionPolicy(projection));
     if (cameraIp != m_cameraIp) updates["cam_ip"] = cameraIp.toStdString();
     if (robotIp != m_robotIp) updates["robot_ip"] = robotIp.toStdString();
@@ -140,7 +144,7 @@ void CollectionController::applySettings(const QVariantMap& values) {
     setStatus("正在保存配置…");
     try {
         m_collectionThread = std::thread([this, dual, camera, camera2, pendingPreview, pendingHealthProbe, path, updates,
-            projection, projectionChanged,
+            projection, projectionChanged, imageFormat = *imageFormat,
             exposures, exposures2, exposureChanged, exposure2Changed, requestedExposure, requestedExposure2,
             requestedGain2, cameraIp, camera2Ip, camera2Sn, robotIp, robotSpeed, width, height, width2, height2,
             exposureList, exposure2List]() mutable {
@@ -219,7 +223,7 @@ void CollectionController::applySettings(const QVariantMap& values) {
                     error += restoreDevice(camera2, 2, previousDevice2, previousAuto2, deviceExposure2);
             }
             QMetaObject::invokeMethod(this, [this, dual, error, actualExposure, actualExposure2,
-                projection, projectionChanged, maps1, maps2,
+                projection, projectionChanged, maps1, maps2, imageFormat,
                 deviceExposure, deviceExposure2, deviceTouched, device2Touched,
                 cameraIp, camera2Ip, camera2Sn, robotIp, robotSpeed, width, height, width2, height2,
                 requestedGain2, exposureList, exposure2List, path, fields = updates.size()] {
@@ -232,6 +236,7 @@ void CollectionController::applySettings(const QVariantMap& values) {
                     emit camera2ActualExposureUsChanged();
                 }
                 if (error.isEmpty()) {
+                    m_imageSaveFormat = imageFormat;
                     if (projectionChanged) {
                         ++m_previewGeneration;
                         m_projection = projection;
@@ -268,7 +273,7 @@ void CollectionController::applySettings(const QVariantMap& values) {
                     emit collectionChanged();
                     APP_LOG_EVENT_INFO("config", "settings_apply", "saved",
                         {{"fields", QString::number(fields)}, {"path", QString::fromStdString(path)},
-                         {"undistortion_projection", undistortionProjection()}});
+                         {"undistortion_projection", undistortionProjection()}, {"image_save_format", imageSaveFormat()}});
                 } else APP_LOG_EVENT_WARNING("config", "settings_apply", "failed", {{"reason", error}});
                 m_settingsSaving = false;
                 QString okDetail;

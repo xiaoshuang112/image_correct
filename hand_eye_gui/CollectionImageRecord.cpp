@@ -1,4 +1,5 @@
 #include "CollectionImageRecord.hpp"
+#include "ImageSaveFormat.hpp"
 #include "third_party/nlohmann/json.hpp"
 #include <QDir>
 #include <QFile>
@@ -13,10 +14,19 @@
 
 namespace collection {
 namespace {
-std::vector<uchar> encode(const cv::Mat& image) {
+std::vector<uchar> encode(const cv::Mat& image, ImageSaveFormat format) {
     std::vector<uchar> bytes;
-    if (!cv::imencode(".png", image, bytes)) throw std::runtime_error("图片编码失败");
+    const std::vector<int> parameters = format == ImageSaveFormat::Jpg
+        ? std::vector<int>{cv::IMWRITE_JPEG_QUALITY, 95} : std::vector<int>{};
+    if (!cv::imencode(std::string(".") + imageFileExtension(format), image, bytes, parameters))
+        throw std::runtime_error("图片编码失败");
     return bytes;
+}
+
+bool imageStemExists(const QFileInfo& image, ImageSaveFormat format) {
+    // Both formats use the same stem to name the pose and pixel-frame records.
+    const auto other = format == ImageSaveFormat::Jpg ? ImageSaveFormat::Png : ImageSaveFormat::Jpg;
+    return image.exists() || image.dir().exists(image.completeBaseName() + "." + imageFileExtension(other));
 }
 void write(const QString& path, const std::vector<uchar>& bytes) {
     QSaveFile file(path);
@@ -41,21 +51,25 @@ QString productionGeometryIdentity(const UndistortionGeometry& geometry) {
 
 QString saveCaptureImages(const cv::Mat& raw, const cv::Mat& corrected, const QString& rawPath,
                           const QString& correctedPath, bool saveOriginal) {
-    if (raw.empty() || raw.type() != CV_8UC3 || !rawPath.endsWith(".png"))
+    const QFileInfo rawFile(rawPath), correctedFile(correctedPath);
+    const auto format = parseImageSaveFormat(rawFile.suffix().toLower().toStdString());
+    if (raw.empty() || raw.type() != CV_8UC3 || !format)
         throw std::runtime_error("融合图像或图片文件名无效");
     if (!corrected.empty() && (corrected.size() != raw.size() || corrected.type() != raw.type()))
         throw std::runtime_error("去畸变图像格式或分辨率无效");
-    if (!corrected.empty() && (!correctedPath.endsWith(".png") || correctedPath == rawPath))
+    if (!corrected.empty() && (parseImageSaveFormat(correctedFile.suffix().toLower().toStdString()) != format ||
+                               correctedFile.absoluteFilePath() == rawFile.absoluteFilePath()))
         throw std::runtime_error("去畸变图片文件名无效");
     const bool writeOriginal = saveOriginal || corrected.empty();
-    if ((writeOriginal && QFileInfo::exists(rawPath)) || (!corrected.empty() && QFileInfo::exists(correctedPath)))
+    if ((writeOriginal && imageStemExists(rawFile, *format)) ||
+        (!corrected.empty() && imageStemExists(correctedFile, *format)))
         throw std::runtime_error("图片文件已存在，本次不覆盖");
     if (!writeOriginal) {
-        write(correctedPath, encode(corrected));
+        write(correctedPath, encode(corrected, *format));
         return correctedPath;
     }
-    const auto rawBytes = encode(raw);
-    const auto correctedBytes = corrected.empty() ? std::vector<uchar>{} : encode(corrected);
+    const auto rawBytes = encode(raw, *format);
+    const auto correctedBytes = corrected.empty() ? std::vector<uchar>{} : encode(corrected, *format);
     write(rawPath, rawBytes);
     if (corrected.empty()) return rawPath;
     try {
@@ -70,7 +84,7 @@ QString saveCaptureImages(const cv::Mat& raw, const cv::Mat& corrected, const QS
 QString saveUndistortionMetadata(const QString& correctedImagePath,
                                  const UndistortionGeometry& geometry) {
     const QFileInfo image(correctedImagePath);
-    if (image.suffix() != QLatin1String("png") || geometry.outputCameraMatrix.empty())
+    if (!parseImageSaveFormat(image.suffix().toLower().toStdString()) || geometry.outputCameraMatrix.empty())
         return QStringLiteral("去畸变坐标记录无效，图片已保存");
     const QString path = image.dir().filePath(image.completeBaseName() + ".pixel_frame.json");
     if (QFileInfo::exists(path))
