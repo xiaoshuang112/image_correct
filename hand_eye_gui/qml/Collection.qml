@@ -415,10 +415,11 @@ ApplicationWindow {
                             RowLayout {
                                 Layout.fillWidth: true
                                 HmiText {
-                                    text: "各点 Rz 角度 · °（±20°）"
+                                    Layout.fillWidth: true; Layout.minimumWidth: 0
+                                    text: root.compact ? "Rz（±20°）" : "各点 Rz 角度 · °（±20°）"
                                     font.pixelSize: Theme.micro; font.weight: Font.DemiBold; color: Theme.ink2
+                                    wrapMode: Text.NoWrap; elide: Text.ElideRight
                                 }
-                                Item { Layout.fillWidth: true }
                                 HmiText {
                                     text: "恢复默认"; font.pixelSize: Theme.micro
                                     color: resetMouse.containsMouse && !root.interactionLocked ? Theme.ink : Theme.accent
