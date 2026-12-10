@@ -882,7 +882,11 @@ SharedCollectionState {
                     !bounds(item("importJointAnglesButton")).intersects(bounds(item("moveJointAnglesButton"))),
                     "joint actions overlap at supported size");
             editAxis(0, "123.45");
-            require(viewport.contains(bounds(item("actualPoseWhileEditing"))), "actual pose during drafting is clipped");
+            auto* actualPose = item("actualPoseWhileEditing");
+            // Showing the draft summary can require another Qt Quick polish pass.
+            require(QTest::qWaitFor([&] {
+                return actualPose->isVisible() && viewport.contains(bounds(actualPose));
+            }, 1000), "actual pose during drafting is clipped");
             require(bounds(item("tcpTeachCard")).adjusted(-1,-1,1,1).contains(bounds(item("actualPoseWhileEditing"))), "draft actual pose not kept inline inside teaching card");
             require(!bounds(item("actualPoseWhileEditing")).intersects(bounds(item("manualMoveButton"))), "draft actual pose overlaps move button");
             require(viewport.contains(bounds(item("previewButton"))), "draft pushed preview button outside viewport");
