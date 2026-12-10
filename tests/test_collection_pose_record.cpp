@@ -175,7 +175,42 @@ int main(int argc, char** argv) {
         require(!collection::loadPoseCoordinates(matrixPath, coordinates, tool).isEmpty(), "transform matrix mistaken for six-axis coordinates");
         require(QDir(points).entryList({"*.png", "*.jpg"}, QDir::Files).isEmpty(), "TCP save created an image");
         require(read(image) == imageBytes, "TCP save changed image");
-        std::cout << "Flange image records and named TCP metadata passed\n";
+
+        const QString jointBase = "joint_工位A";
+        const double angles[] = {179.99967118142848, -120, 0, 45, -90, 360};
+        require(collection::saveStandaloneJointAngles(points, jointBase, angles, saved).isEmpty(),
+                "joint angle save failed");
+        const QString firstJointPath = saved;
+        const auto firstJoint = read(saved);
+        const auto joint = object(saved);
+        require(joint.size() == 6 && joint["j1"].toDouble() == angles[0] &&
+                joint["j6"].toDouble() == angles[5], "joint record schema or units changed");
+        require(collection::loadJointAngles(saved, coordinates).isEmpty(), "joint angle import failed");
+        const auto jointParts = coordinates.split(',');
+        require(jointParts.size() == 6, "joint record yielded wrong axis count");
+        for (int i = 0; i < 6; ++i) require(jointParts[i].toDouble() == angles[i], "joint angle rounded or reordered");
+        require(collection::saveStandaloneJointAngles(points, jointBase, later, saved).isEmpty() &&
+                saved.endsWith(jointBase + "_2.json"), "duplicate joint record overwrote original");
+        require(read(firstJointPath) == firstJoint && read(pointMatrix) == initialPointMatrix,
+                "joint record save changed earlier record or flange matrix");
+        require(!collection::saveStandaloneJointAngles(points, jointBase, invalid, saved).isEmpty() &&
+                saved.isEmpty(), "invalid joint angle was saved");
+        require(lock.tryLock(0), "cannot lock shared point directory");
+        require(!collection::saveStandaloneJointAngles(points, jointBase, angles, saved).isEmpty() &&
+                saved.isEmpty(), "concurrent joint writer ignored");
+        lock.unlock();
+        require(!collection::loadJointAngles(firstPath, coordinates).isEmpty() && coordinates.isEmpty(),
+                "TCP record imported as joint angles");
+        require(!collection::loadPoseCoordinates(firstJointPath, coordinates, tool).isEmpty() &&
+                coordinates.isEmpty(), "joint record imported as TCP coordinates");
+        for (const auto& invalidJson : {QByteArray(R"({"j1":1,"j2":2,"j3":3,"j4":4,"j5":5})"),
+                QByteArray(R"({"j1":1,"j2":2,"j3":3,"j4":4,"j5":5,"j6":"6"})"),
+                QByteArray(R"({"j1":1,"j2":2,"j3":3,"j4":4,"j5":5,"j6":1e999})")}) {
+            import(invalidJson);
+            require(!collection::loadJointAngles(imported, coordinates).isEmpty() && coordinates.isEmpty(),
+                    "malformed joint JSON yielded angle coordinates");
+        }
+        std::cout << "Flange image records, named TCP metadata and joint angles passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

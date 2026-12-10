@@ -23,4 +23,9 @@ void moveSelectedTcpLinear(RobotHandle handle, const QString& name, const Flange
     const std::atomic<bool>& cancelled, LineMotionWait wait = {1200, 180000}, MotionTick tick = {},
     double speedMmS = defaultRobotSpeedMmS, MotionTick controlCheck = {}, TcpPoseCheck poseCheck = {});
 
+// Absolute axis-space move in J1…J6 degrees. The owner must confirm the robot
+// has stopped before unlocking operations, including when this function throws.
+void moveJointAngles(RobotHandle handle, const FlangePose& target,
+    const std::atomic<bool>& cancelled, LineMotionWait wait = {1200, 180000}, MotionTick tick = {});
+
 } // namespace collection

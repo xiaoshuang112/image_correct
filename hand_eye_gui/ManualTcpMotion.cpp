@@ -65,25 +65,50 @@ void stationary(RobotHandle handle, const ControlCheck& control) {
     check(code, "读取机器人运动状态失败");
     if (moving) throw std::runtime_error("机器人尚未停止");
 }
-void checkJointLimits(RobotHandle handle, const FlangePose& current, const FlangePose& target,
-    const ControlCheck& control) {
+struct JointEnvelope {
+    FlangePose minimum{}, maximum{};
+    double maximumSpeedDegS = std::numeric_limits<double>::infinity();
+    void check(const FlangePose& angles) const {
+        for (int axis = 0; axis < ROB_AXIS_NUM; ++axis)
+            if (angles[axis] < minimum[axis] || angles[axis] > maximum[axis])
+                throw std::runtime_error("当前或目标关节角超出安全限位，未下发运动");
+    }
+};
+JointEnvelope checkJointLimits(RobotHandle handle, const FlangePose& current, const FlangePose& target,
+    const ControlCheck& control, bool checkSpeed = false) {
+    JointEnvelope envelope;
+    envelope.minimum.fill(-std::numeric_limits<double>::infinity());
+    envelope.maximum.fill(std::numeric_limits<double>::infinity());
     for (int axis = 0; axis < ROB_AXIS_NUM; ++axis) {
         // SDK Copy_JointLimit indexes 0..5. No API exposes the active safety mode;
         // require both configured envelopes so a reduced-mode transition is safe.
         for (auto mode : {mode_Normal, mode_Reduced}) {
             SafetyLimitsJointAngle limit{};
-            limit.minJointPosition = limit.maxJointPosition = std::numeric_limits<double>::quiet_NaN();
+            limit.minJointPosition = limit.maxJointPosition = limit.maxJointSpeed =
+                std::numeric_limits<double>::quiet_NaN();
             const auto code = cr_cfg_safety_joint_limit_get(handle, mode, axis, &limit);
             control("joint_limit");
             check(code, "读取关节安全限位失败");
             if (!std::isfinite(limit.minJointPosition) || !std::isfinite(limit.maxJointPosition) ||
                 limit.minJointPosition >= limit.maxJointPosition)
                 throw std::runtime_error("机器人关节安全限位无效，未下发运动");
-            for (double value : {current[axis], target[axis]})
-                if (value < limit.minJointPosition || value > limit.maxJointPosition)
-                    throw std::runtime_error("当前或目标关节角超出安全限位，未下发运动");
+            if (checkSpeed) {
+                if (!std::isfinite(limit.maxJointSpeed) || limit.maxJointSpeed <= 0)
+                    throw std::runtime_error("机器人关节安全速度无效，未下发运动");
+                envelope.maximumSpeedDegS = std::min(envelope.maximumSpeedDegS, limit.maxJointSpeed);
+            }
+            envelope.minimum[axis] = std::max(envelope.minimum[axis], limit.minJointPosition);
+            envelope.maximum[axis] = std::min(envelope.maximum[axis], limit.maxJointPosition);
         }
     }
+    envelope.check(current);
+    envelope.check(target);
+    return envelope;
+}
+bool jointAnglesAtTarget(const FlangePose& actual, const FlangePose& target, double toleranceDeg) {
+    for (int axis = 0; axis < ROB_AXIS_NUM; ++axis)
+        if (std::abs(actual[axis] - target[axis]) > toleranceDeg) return false;
+    return true;
 }
 struct TcpTargetCheck {
     TcpPose selected;
@@ -99,12 +124,9 @@ TcpTargetCheck preflight(RobotHandle handle, const QString& name, const FlangePo
     if (poseCheck) poseCheck(result.selected);
     auto flangeTarget = tcpTargetToFlange(target, result.selected.offset);
     FlangePose targetJoints{};
-    result.reference.fill(std::numeric_limits<double>::quiet_NaN());
     targetJoints.fill(std::numeric_limits<double>::quiet_NaN());
-    const auto jointCode = cr_get_jointActualPos(handle, result.reference.data());
+    result.reference = readJointAngles(handle);
     control("reference_joints");
-    check(jointCode, "读取参考关节角失败");
-    finite(result.reference);
     const auto inverseCode = cr_kineInverse(handle, flangeTarget.data(), result.reference.data(), targetJoints.data());
     control("inverse_kinematics");
     check(inverseCode, "TCP 目标逆解失败");
@@ -272,6 +294,87 @@ void moveSelectedTcpLinear(RobotHandle handle, const QString& name, const Flange
         const auto stop = cr_moveControl(handle, DecStop);
         if (stop != sucess)
             throw std::runtime_error("TCP 运动异常；停止指令失败，请在示教器确认机器人状态");
+        throw;
+    }
+}
+void moveJointAngles(RobotHandle handle, const FlangePose& target,
+    const std::atomic<bool>& cancelled, LineMotionWait wait, MotionTick tick) {
+    constexpr double requestedSpeedDegS = 5;
+    constexpr double accelerationDegS2 = 20;
+    const auto started = MotionClock::now();
+    const auto timeout = std::chrono::milliseconds(wait.timeoutMs);
+    const auto settling = std::chrono::milliseconds(wait.settlingMs);
+    if (settling.count() < 0 || timeout <= settling ||
+        !std::isfinite(wait.angleToleranceDeg) || wait.angleToleranceDeg <= 0 || wait.angleToleranceDeg > 0.2)
+        throw std::runtime_error("机器人等待参数无效");
+    const ControlCheck control = [&](const char*) {
+        if (cancelled.load()) throw std::runtime_error("关节移动已停止");
+        if (MotionClock::now() - started >= timeout)
+            throw std::runtime_error("关节移动超时，请检查机器人连接和状态");
+    };
+    control("preflight");
+    if (!std::all_of(target.begin(), target.end(), [](double angle) { return std::isfinite(angle); }))
+        throw std::runtime_error("关节目标包含无效数值");
+    stationary(handle, control);
+    const auto current = readJointAngles(handle);
+    control("current_joints");
+    const auto envelope = checkJointLimits(handle, current, target, control, true);
+    stationary(handle, control);
+    const auto fresh = readJointAngles(handle);
+    control("final_joints");
+    envelope.check(fresh);
+    if (!jointAnglesAtTarget(fresh, current, wait.angleToleranceDeg))
+        throw std::runtime_error("机器人关节角在运动准备期间发生变化，请重新确认目标");
+
+    PointControlPara command{};
+    std::copy(target.begin(), target.end(), command.jointpos);
+    command.tcpID = -1;
+    command.coordinateType = jointCoordinate;
+    command.pointTransType = pointTransStop;
+    command.poseTranType = poseTranMoveToTargetPose;
+    command.motiontriggerMode = MovetriggerbyOnlyRpc;
+    const double speedDegS = std::min(requestedSpeedDegS, envelope.maximumSpeedDegS);
+    std::fill_n(command.speed, ROB_AXIS_NUM, speedDegS);
+    std::fill_n(command.acc, ROB_AXIS_NUM, accelerationDegS2);
+    APP_LOG_EVENT_INFO("robot.motion", "manual_joint_move", "start",
+        {{"target_deg", poseText(target)}, {"from_deg", poseText(fresh)}, {"speed_deg_s", QString::number(speedDegS)}});
+    control("dispatch");
+    try {
+        const auto code = cr_move_joint(handle, command, FALSE);
+        control("dispatch_result");
+        check(code, "关节运动指令失败");
+        std::optional<MotionClock::time_point> stableSince;
+        for (;;) {
+            control("before_tick");
+            if (tick) tick();
+            const auto mode = enabled(handle, true, control);
+            BOOL moving = TRUE;
+            const auto status = cr_get_robotMoveStatus(handle, &moving);
+            control("arrival_status");
+            check(status, "读取机器人运动状态失败");
+            const auto actual = readJointAngles(handle);
+            control("arrival_joints");
+            if (!moving && mode != SDK_Moving && jointAnglesAtTarget(actual, target, wait.angleToleranceDeg)) {
+                const auto now = MotionClock::now();
+                if (!stableSince) stableSince = now;
+                if (now - *stableSince >= settling) return;
+            } else {
+                stableSince.reset();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    } catch (const std::exception& error) {
+        const auto stop = cr_moveControl(handle, DecStop);
+        APP_LOG_EVENT_ERROR("robot.motion", "manual_joint_stop", "requested",
+            {{"reason", QString::fromUtf8(error.what())}, {"stop_result", QString::number(stop)}});
+        if (stop != sucess)
+            throw std::runtime_error(std::string(error.what()) + "；停止指令失败（错误码 " +
+                std::to_string(stop) + "），请在示教器确认机器人状态");
+        throw;
+    } catch (...) {
+        const auto stop = cr_moveControl(handle, DecStop);
+        if (stop != sucess)
+            throw std::runtime_error("关节运动异常；停止指令失败，请在示教器确认机器人状态");
         throw;
     }
 }

@@ -300,11 +300,20 @@ void CollectionController::openDiagnosticFolder() {
 }
 
 void CollectionController::chooseTcpCoordinateFile() {
+    chooseCoordinateFile(false);
+}
+
+void CollectionController::chooseJointAngleFile() {
+    chooseCoordinateFile(true);
+}
+
+void CollectionController::chooseCoordinateFile(bool joint) {
     if (m_collectionBusy) return;
     if (auto* current = qobject_cast<QFileDialog*>(m_coordinateDialog.data())) {
         current->raise(); current->activateWindow(); return;
     }
-    auto* dialog = new QFileDialog(nullptr, "导入坐标 JSON", m_outputDirectory, "JSON 文件 (*.json)");
+    auto* dialog = new QFileDialog(nullptr, joint ? "导入关节角 JSON" : "导入坐标 JSON",
+                                  m_outputDirectory, "JSON 文件 (*.json)");
     m_coordinateDialog = dialog;
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setFileMode(QFileDialog::ExistingFile);
@@ -312,37 +321,53 @@ void CollectionController::chooseTcpCoordinateFile() {
     auto* parentWindow = QGuiApplication::focusWindow();
     dialog->winId();
     if (parentWindow) dialog->windowHandle()->setTransientParent(parentWindow);
-    connect(dialog, &QFileDialog::fileSelected, this, [this](const QString& path) {
-        importTcpCoordinates(QUrl::fromLocalFile(path));
+    connect(dialog, &QFileDialog::fileSelected, this, [this, joint](const QString& path) {
+        importCoordinates(QUrl::fromLocalFile(path), joint);
     });
     dialog->open(); // Nonblocking: no nested dialog event loop.
 }
 
 void CollectionController::importTcpCoordinates(const QUrl& url) {
+    importCoordinates(url, false);
+}
+
+void CollectionController::importJointAngles(const QUrl& url) {
+    importCoordinates(url, true);
+}
+
+void CollectionController::importCoordinates(const QUrl& url, bool joint) {
     if (m_coordinatesImporting) return;
+    const QString label = joint ? "关节角" : "坐标";
+    const auto notify = [this, joint](const QString& coordinates, const QString& tool, const QString& error) {
+        if (joint) emit jointAnglesImported(coordinates, error);
+        else emit coordinatesImported(coordinates, tool, error);
+    };
     if (m_collectionBusy || !url.isLocalFile()) {
-        emit coordinatesImported({}, {}, m_collectionBusy ? "操作进行中，无法导入坐标" : "请选择本地 JSON 文件");
+        notify({}, {}, m_collectionBusy ? "操作进行中，无法导入" + label : "请选择本地 JSON 文件");
         return;
     }
     m_coordinatesImporting = true;
     beginCollectionOperation();
-    setStatus("正在导入坐标…");
+    setStatus("正在导入" + label + "…");
     try {
-        m_collectionThread = std::thread([this, path = url.toLocalFile()] {
+        m_collectionThread = std::thread([this, path = url.toLocalFile(), joint, label, notify] {
             QString coordinates, tool, error;
-            try { error = collection::loadPoseCoordinates(path, coordinates, tool); }
-            catch (const std::exception& failure) { error = "读取坐标失败：" + QString::fromUtf8(failure.what()); }
-            catch (...) { error = "读取坐标发生未知异常"; }
-            QMetaObject::invokeMethod(this, [this, coordinates, tool, error] {
+            try {
+                error = joint ? collection::loadJointAngles(path, coordinates)
+                              : collection::loadPoseCoordinates(path, coordinates, tool);
+            }
+            catch (const std::exception& failure) { error = "读取" + label + "失败：" + QString::fromUtf8(failure.what()); }
+            catch (...) { error = "读取" + label + "发生未知异常"; }
+            QMetaObject::invokeMethod(this, [this, coordinates, tool, error, label, notify] {
                 m_coordinatesImporting = false;
-                finishCollectionOperation(error.isEmpty() ? "坐标已导入，请确认目标后手动执行移动" : error);
-                emit coordinatesImported(coordinates, tool, error);
+                finishCollectionOperation(error.isEmpty() ? label + "已导入，请确认目标后手动执行移动" : error);
+                notify(coordinates, tool, error);
             }, Qt::QueuedConnection);
         });
     } catch (const std::exception& failure) {
         m_coordinatesImporting = false;
-        const QString error = "无法启动坐标导入：" + QString::fromUtf8(failure.what());
+        const QString error = "无法启动" + label + "导入：" + QString::fromUtf8(failure.what());
         finishCollectionOperation(error);
-        emit coordinatesImported({}, {}, error);
+        notify({}, {}, error);
     }
 }

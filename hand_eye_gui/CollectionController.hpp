@@ -112,6 +112,8 @@ class CollectionController : public QObject
     Q_PROPERTY(QString orientationMode READ orientationMode WRITE setOrientationMode NOTIFY teachSettingsChanged)
     Q_PROPERTY(QVariantList tcpDisplayPoseValues READ tcpDisplayPoseValues NOTIFY tcpPoseChanged)
     Q_PROPERTY(bool tcpPoseFresh READ tcpPoseFresh NOTIFY tcpPoseChanged)
+    Q_PROPERTY(QVariantList jointAngleValues READ jointAngleValues NOTIFY jointAnglesChanged)
+    Q_PROPERTY(bool jointAnglesReady READ jointAnglesReady NOTIFY jointAnglesChanged)
     Q_PROPERTY(double manualLinearSpeedMmS READ manualLinearSpeedMmS NOTIFY teachSettingsChanged)
     Q_PROPERTY(double manualAngularSpeedDegS READ manualAngularSpeedDegS NOTIFY teachSettingsChanged)
     Q_PROPERTY(bool jogActive READ jogActive NOTIFY collectionChanged)
@@ -151,6 +153,7 @@ public:
     Q_INVOKABLE void toggleUndistortion2();
     Q_INVOKABLE void togglePreviewCamera();
     Q_INVOKABLE void saveTcpPose(const QString& name);
+    Q_INVOKABLE void saveJointAngles(const QString& name);
     Q_INVOKABLE void refreshTcpTools();
     QStringList tcpNames() const { return m_tcpNames; }
     QString selectedTcp() const { return m_selectedTcp; }
@@ -164,6 +167,8 @@ public:
     Q_INVOKABLE void openDiagnosticFolder();
     Q_INVOKABLE void applySettings(const QVariantMap& values);
     Q_INVOKABLE void chooseTcpCoordinateFile();
+    Q_INVOKABLE void chooseJointAngleFile();
+    Q_INVOKABLE void importJointAngles(const QUrl& url);
     void importTcpCoordinates(const QUrl& url);
     Q_INVOKABLE QVariantMap parseTcpTarget(const QString& text) const;
     QVariantList tcpPoseValues() const { return m_tcpPoseValues; }
@@ -177,6 +182,8 @@ public:
     void setOrientationMode(const QString& mode);
     QVariantList tcpDisplayPoseValues() const;
     bool tcpPoseFresh() const;
+    QVariantList jointAngleValues() const;
+    bool jointAnglesReady() const;
     double manualLinearSpeedMmS() const { return m_teachSpeeds.linearMmS; }
     double manualAngularSpeedDegS() const { return m_teachSpeeds.angularDegS; }
     bool jogActive() const { return bool(m_jogLease); }
@@ -186,6 +193,7 @@ public:
     Q_INVOKABLE QVariantMap convertTcpPose(const QString& text, const QString& from, const QString& to) const;
     Q_INVOKABLE void copyCurrentTcpCoordinates(const QString& mode);
     Q_INVOKABLE void moveTcpToDisplay(const QString& text, const QString& mode);
+    Q_INVOKABLE void moveToJointAngles(const QString& text);
     Q_INVOKABLE qulonglong beginTcpJog(int component, int direction, const QString& mode);
     Q_INVOKABLE void renewTcpJog(qulonglong token);
     Q_INVOKABLE void stopTcpJog(qulonglong token);
@@ -286,8 +294,10 @@ signals:
     void collectionChanged();
     void settingsFinished(const QString& error);
     void coordinatesImported(const QString& coordinates, const QString& tcpName, const QString& error);
+    void jointAnglesImported(const QString& coordinates, const QString& error);
     void tcpToolsChanged();
     void tcpPoseChanged();
+    void jointAnglesChanged();
     void teachSettingsChanged();
     void previewDirectionsChanged();
     void ninePointPlanChanged();
@@ -296,6 +306,9 @@ private:
     friend struct CollectionControllerTestAccess;
     friend struct CollectionSettingsTestAccess;
     void initializeCollection();
+    void saveStandalonePoint(const QString& name, bool joint);
+    void chooseCoordinateFile(bool joint);
+    void importCoordinates(const QUrl& url, bool joint);
     void loadCollectionUndistortion();
     void beginCollectionOperation(bool holdPreview = true);
     void suspendPreviewForExposure();
@@ -318,7 +331,7 @@ private:
     void flushTeachPreferences();
     void finishTeachPreferences();
     void startManualMotion(std::function<void(RobotHandle, const QString&, collection::MotionTick)> motion,
-        const QString& description);
+        const QString& description, bool requiresTcp = true);
     CameraConfig currentCameraConfig() const;
     CameraConfig currentCamera2Config() const;
     bool camera2IdentityConfigured() const;
@@ -359,6 +372,9 @@ private:
     std::shared_ptr<RobotSession> robotSession();
     void pollTcpPose();
     void invalidateTcpPose(const QString& status);
+    void invalidateJointAngles();
+    void applyJointAngleSample(const std::shared_ptr<RobotSession>& session,
+        const QVariantList& values, qint64 timestamp);
     void applyTcpSample(const std::shared_ptr<RobotSession>& session, quint64 generation,
         const QString& tool, const QVariantList& values, const QString& error, qint64 timestamp);
     std::function<void()> tcpSamplingCallback(const std::shared_ptr<RobotSession>& session);
@@ -409,6 +425,9 @@ private:
     QTimer* m_tcpPoseTimer = nullptr;
     quint64 m_tcpPoseGeneration = 0;
     QVariantList m_tcpPoseValues;
+    QVariantList m_jointAngleValues;
+    QElapsedTimer m_jointAngleAge;
+    qint64 m_jointAngleDeliveryLagMs = 0;
     bool m_tcpPoseValid = false;
     QString m_tcpPoseStatus = "机器人未连接";
     QString m_tcpPoseTimestamp;

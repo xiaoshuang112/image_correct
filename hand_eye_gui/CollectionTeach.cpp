@@ -131,6 +131,16 @@ void CollectionController::moveTcpToDisplay(const QString& text, const QString& 
     } catch (const std::exception& error) { setStatus(QString::fromUtf8(error.what())); }
 }
 
+void CollectionController::moveToJointAngles(const QString& text) {
+    if (m_collectionBusy) return;
+    try {
+        const auto target = collection::parseJointTarget(text);
+        startManualMotion([this, target](RobotHandle handle, const QString&, collection::MotionTick tick) {
+            collection::moveJointAngles(handle, target, m_cancelRequested, {1200, 180000}, tick);
+        }, "正在检查并移动至目标关节角", false);
+    } catch (const std::exception& error) { setStatus(QString::fromUtf8(error.what())); }
+}
+
 qulonglong CollectionController::beginTcpJog(int component, int direction, const QString& mode) {
     if (m_collectionBusy) return 0;
     if (!tcpPoseFresh()) { setStatus("等待当前所选 TCP 的新位姿后再微调"); return 0; }
@@ -171,33 +181,46 @@ void CollectionController::stopTcpJog(qulonglong token) {
 }
 
 void CollectionController::startManualMotion(
-    std::function<void(RobotHandle, const QString&, collection::MotionTick)> motion, const QString& description) {
+    std::function<void(RobotHandle, const QString&, collection::MotionTick)> motion, const QString& description,
+    bool requiresTcp) {
     if (m_collectionBusy) return;
-    if (!m_robotConnected) { setStatus("请先连接机器人再移动 TCP"); return; }
-    if (m_selectedTcp.isEmpty() || !m_tcpNames.contains(m_selectedTcp)) {
+    const auto session = robotSession();
+    if (!session) { setStatus("请先连接机器人再移动"); return; }
+    if (requiresTcp && (m_selectedTcp.isEmpty() || !m_tcpNames.contains(m_selectedTcp))) {
         setStatus("请选择有效的 TCP 工具"); return;
     }
-    const auto session = robotSession();
-    const auto tool = m_selectedTcp;
+    const auto tool = requiresTcp ? m_selectedTcp : QString{};
+    const QString subject = requiresTcp ? "TCP " : "关节";
+    const bool jog = jogActive();
     beginCollectionOperation();
     const auto sample = tcpSamplingCallback(session);
     m_manualMoveActive = true;
-    m_manualMoveProgress = description + "：" + tool;
+    m_manualMoveProgress = requiresTcp ? description + "：" + tool : description;
     updatePreviewTimer(); // Robot-only teaching does not use the camera.
     emit collectionChanged();
     setStatus(m_manualMoveProgress);
     try {
-        m_collectionThread = std::thread([this, session, tool, sample, motion] {
+        m_collectionThread = std::thread([this, session, tool, subject, jog, sample, motion] {
             auto lock = session->acquire(m_cancelRequested);
-            QString message = "TCP 移动已取消";
+            QString message = subject + "移动已取消";
             if (lock.owns_lock() && !m_cancelRequested) {
                 m_robotStopUnconfirmed = true;
                 bool failed = false;
                 try {
-                    motion(session->handle, tool, sample);
-                    message = "TCP 操作完成";
+                    motion(session->handle, tool, [this, sample, subject, jog, first = true]() mutable {
+                        if (sample) sample();
+                        if (first && !jog) {
+                            first = false;
+                            QMetaObject::invokeMethod(this, [this, subject] {
+                                if (m_cancelRequested) return;
+                                m_manualMoveProgress = subject + "移动 · 正在到位及稳定等待";
+                                emit collectionChanged();
+                            }, Qt::QueuedConnection);
+                        }
+                    });
+                    message = subject + "操作完成";
                 } catch (const std::exception& error) { message = QString::fromUtf8(error.what()); failed = true; }
-                catch (...) { message = "TCP 移动发生未知异常"; failed = true; }
+                catch (...) { message = subject + "移动发生未知异常"; failed = true; }
                 if (failed) {
                     // Cancellation may arrive during pacing, between completed
                     // segments, outside the linear move's own stop handler.

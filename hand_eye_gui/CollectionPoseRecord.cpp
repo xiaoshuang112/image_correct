@@ -12,13 +12,15 @@
 #include <cmath>
 
 namespace {
+constexpr const char* poseKeys[] = {"x", "y", "z", "rx", "ry", "rz"};
+constexpr const char* jointKeys[] = {"j1", "j2", "j3", "j4", "j5", "j6"};
+
 QJsonObject poseValues(const double* pose) {
     const bool valid = pose && std::all_of(pose, pose + 6,
         [](double value) { return std::isfinite(value); });
-    const char* keys[] = {"x", "y", "z", "rx", "ry", "rz"};
     QJsonObject values;
     for (int i = 0; i < 6; ++i)
-        values.insert(keys[i], valid ? QJsonValue(pose[i]) : QJsonValue(QJsonValue::Null));
+        values.insert(poseKeys[i], valid ? QJsonValue(pose[i]) : QJsonValue(QJsonValue::Null));
     return values;
 }
 
@@ -29,11 +31,10 @@ QString writeJson(const QString& path, const QJsonObject& object) {
         return file.errorString();
     return {};
 }
-}
 
-namespace collection {
-QString loadPoseCoordinates(const QString& path, QString& coordinates, QString& tcpName) {
-    coordinates.clear(); tcpName.clear();
+QString loadCoordinates(const QString& path, const char* const (&keys)[6],
+                        QString& coordinates, QJsonObject& object) {
+    coordinates.clear();
     constexpr qint64 maximumBytes = 64 * 1024;
     const QFileInfo info(path);
     if (!info.isFile()) return "请选择有效的坐标 JSON 文件";
@@ -46,17 +47,45 @@ QString loadPoseCoordinates(const QString& path, QString& coordinates, QString& 
     QJsonParseError parseError;
     const auto document = QJsonDocument::fromJson(bytes, &parseError);
     if (parseError.error != QJsonParseError::NoError || !document.isObject()) return "坐标文件不是有效的 JSON 对象";
-    const auto pose = document.object();
+    object = document.object();
     QStringList values;
-    for (const char* key : {"x", "y", "z", "rx", "ry", "rz"}) {
-        const auto value = pose.value(key);
+    for (const char* key : keys) {
+        const auto value = object.value(key);
         if (!value.isDouble() || !std::isfinite(value.toDouble()))
             return QString("坐标字段 %1 缺失或不是有效数值").arg(key);
         values << QString::number(value.toDouble(), 'g', 17);
     }
-    tcpName = pose.value("tcp_name").toString();
     coordinates = values.join(',');
     return {};
+}
+
+QString saveStandaloneRecord(const QString& directoryPath, const QString& base,
+                             const QJsonObject& values, QString& savedPath) {
+    QDir directory(directoryPath);
+    if (!QDir().mkpath(directoryPath)) return "无法创建点位保存目录";
+    QLockFile lock(directory.filePath(".pose-save.lock"));
+    if (!lock.tryLock(0)) return "其他点位正在保存，请重试";
+    QString path = directory.filePath(base + ".json");
+    for (int i = 2; QFileInfo::exists(path) || QFileInfo(path).isSymLink(); ++i)
+        path = directory.filePath(base + "_" + QString::number(i) + ".json");
+    const QString error = writeJson(path, values);
+    if (!error.isEmpty()) return "坐标文件保存失败：" + error;
+    savedPath = path;
+    return {};
+}
+}
+
+namespace collection {
+QString loadPoseCoordinates(const QString& path, QString& coordinates, QString& tcpName) {
+    QJsonObject object;
+    const QString error = loadCoordinates(path, poseKeys, coordinates, object);
+    tcpName = error.isEmpty() ? object.value("tcp_name").toString() : QString{};
+    return error;
+}
+
+QString loadJointAngles(const QString& path, QString& coordinates) {
+    QJsonObject object;
+    return loadCoordinates(path, jointKeys, coordinates, object);
 }
 
 QString saveFlangePoseRecords(const QString& imagePath, const double* pose) {
@@ -96,21 +125,22 @@ QString saveStandaloneTcpPose(const QString& directoryPath, const QString& base,
     if (tcpName.trimmed().isEmpty() || !tcpOffset ||
         !std::all_of(tcpOffset, tcpOffset + 6, [](double v) { return std::isfinite(v); }))
         return "TCP 名称或偏移无效，未保存点位";
-    QDir directory(directoryPath);
-    if (!QDir().mkpath(directoryPath)) return "无法创建点位保存目录";
-    QLockFile lock(directory.filePath(".pose-save.lock"));
-    if (!lock.tryLock(0)) return "其他点位正在保存，请重试";
-    QString path = directory.filePath(base + ".json");
-    for (int i = 2; QFileInfo::exists(path); ++i)
-        path = directory.filePath(base + "_" + QString::number(i) + ".json");
     QJsonObject values = poseValues(pose);
     values.insert("tcp_name", tcpName);
     QJsonArray offset;
     for (int i = 0; i < 6; ++i) offset.append(tcpOffset[i]);
     values.insert("tcp_offset", offset);
-    const QString error = writeJson(path, values);
-    if (!error.isEmpty()) return "坐标文件保存失败：" + error;
-    savedPath = path;
-    return {};
+    return saveStandaloneRecord(directoryPath, base, values, savedPath);
+}
+
+QString saveStandaloneJointAngles(const QString& directoryPath, const QString& base,
+                                  const double* angles, QString& savedPath) {
+    savedPath.clear();
+    if (!angles || !std::all_of(angles, angles + 6, [](double value) { return std::isfinite(value); }))
+        return "关节角无效，未保存点位";
+    QJsonObject values;
+    for (int i = 0; i < 6; ++i)
+        values.insert(jointKeys[i], angles[i]);
+    return saveStandaloneRecord(directoryPath, base, values, savedPath);
 }
 } // namespace collection

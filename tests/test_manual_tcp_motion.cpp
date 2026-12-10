@@ -26,7 +26,7 @@ constexpr auto sdkError = static_cast<CRresult>(1);
 struct Robot {
     FlangePose actual{100, 200, 300, 0, 0, 0};
     FlangePose offset{0, 0, 100, 0, 0, 0};
-    FlangePose ikPose{}, ikJoints{};
+    FlangePose ikPose{}, ikJoints{}, actualJoints{};
     PointControlPara command{};
     std::vector<PointControlPara> commands;
     double expectedSpeed = 10;
@@ -34,33 +34,33 @@ struct Robot {
     bool issued = false, neverReach = false, alwaysMoving = false, fault = false;
     bool badPose = false, badJoint = false, badInverse = false, badLimit = false;
     bool wrongIdentity = false, changeBeforeSend = false, changeDuringMove = false;
-    bool strictTarget = true;
-    double limit = 360, reducedLimit = 360;
+    bool strictTarget = true, jointMove = false, preflightMoving = false;
+    double limit = 360, reducedLimit = 360, reducedSpeed = 180;
     double inverseMaxX = std::numeric_limits<double>::infinity();
     double jointLimitFromX = std::numeric_limits<double>::infinity();
-    double arrivalPositionError = 0, arrivalAngleError = 0;
+    double arrivalPositionError = 0, arrivalAngleError = 0, jointDrift = 0;
     std::vector<FlangePose> inverseTargets;
     CRresult lineCode = sucess, stopCode = sucess, inverseCode = sucess, limitCode = sucess, poseCode = sucess;
-    int sends = 0, stops = 0, polls = 0, lookups = 0, cancelOnPoll = 0, limitReads = 0;
+    int sends = 0, stops = 0, polls = 0, lookups = 0, cancelOnPoll = 0, limitReads = 0, jointReads = 0;
     int slowPoseLookup = 0, poseDelayMs = 270, limitDelayMs = 0, cancelOnLimitRead = 0;
     std::optional<std::chrono::steady_clock::time_point> firstStopped;
     std::function<void()> poseReadAction;
     void reset() {
         actual = {100, 200, 300, 0, 0, 0}; offset = {0, 0, 100, 0, 0, 0};
-        ikPose = {}; ikJoints = {}; command = {}; cancelled = false;
+        ikPose = {}; ikJoints = {}; actualJoints = {}; command = {}; cancelled = false;
         commands.clear(); slowPoseLookup = 0; poseDelayMs = 270;
         firstStopped.reset();
         limitDelayMs = cancelOnLimitRead = 0; poseReadAction = {};
         inverseTargets.clear();
         inverseMaxX = jointLimitFromX = std::numeric_limits<double>::infinity();
-        arrivalPositionError = arrivalAngleError = 0;
+        arrivalPositionError = arrivalAngleError = jointDrift = 0;
         expectedSpeed = 10;
         issued = neverReach = alwaysMoving = fault = false;
         badPose = badJoint = badInverse = badLimit = false;
-        wrongIdentity = changeBeforeSend = changeDuringMove = false; limit = reducedLimit = 360;
-        strictTarget = true;
+        wrongIdentity = changeBeforeSend = changeDuringMove = false; limit = reducedLimit = 360; reducedSpeed = 180;
+        strictTarget = true; jointMove = preflightMoving = false;
         lineCode = stopCode = inverseCode = limitCode = poseCode = sucess;
-        sends = stops = polls = lookups = cancelOnPoll = limitReads = 0;
+        sends = stops = polls = lookups = cancelOnPoll = limitReads = jointReads = 0;
     }
 } robot;
 // The real UI renews the press independently of the worker's blocking SDK calls.
@@ -78,6 +78,10 @@ private:
     std::thread worker_;
 };
 const FlangePose target{500, -100, 450, 0, 90, 0};
+const FlangePose jointTarget{21, -35, 47, -61, 73, -85};
+void moveJoints(collection::LineMotionWait wait = {0, 300}, collection::MotionTick tick = {}) {
+    collection::moveJointAngles(1, jointTarget, robot.cancelled, wait, tick);
+}
 void move(collection::LineMotionWait wait = {0, 300}, collection::MotionTick tick = {}) {
     collection::moveSelectedTcpLinear(1, "selected-probe", target, robot.cancelled, wait, tick);
 }
@@ -104,13 +108,17 @@ extern "C" CRresult cr_get_robotMode(RobotHandle, RobotModes* mode) {
     return sucess;
 }
 extern "C" CRresult cr_get_robotMoveStatus(RobotHandle, BOOL* moving) {
-    if (!robot.issued) { *moving = FALSE; return sucess; }
+    if (!robot.issued) { *moving = robot.preflightMoving ? TRUE : FALSE; return sucess; }
     ++robot.polls;
     if (robot.cancelOnPoll && robot.polls >= robot.cancelOnPoll) robot.cancelled = true;
     *moving = robot.alwaysMoving || robot.polls < 2;
     if (!*moving && !robot.firstStopped)
         robot.firstStopped = std::chrono::steady_clock::now();
-    if (robot.polls >= 2 && !robot.neverReach) {
+    if (robot.polls >= 2 && !robot.neverReach && robot.jointMove) {
+        std::copy_n(robot.command.jointpos, ROB_AXIS_NUM, robot.actualJoints.begin());
+        robot.actualJoints[5] += robot.arrivalAngleError;
+    }
+    if (robot.polls >= 2 && !robot.neverReach && !robot.jointMove) {
         std::copy_n(robot.command.pose, ROB_AXIS_NUM, robot.actual.begin());
         robot.actual[0] += robot.arrivalPositionError;
         robot.actual[3] += robot.arrivalAngleError;
@@ -127,7 +135,8 @@ extern "C" CRresult cr_get_AssignTCP_Pose(RobotHandle, double* offset, double* p
     return robot.poseCode;
 }
 extern "C" CRresult cr_get_jointActualPos(RobotHandle, double* joints) {
-    std::fill_n(joints, ROB_AXIS_NUM, 0);
+    std::copy(robot.actualJoints.begin(), robot.actualJoints.end(), joints);
+    if (++robot.jointReads == 2) joints[2] += robot.jointDrift;
     if (robot.badJoint) joints[0] = std::numeric_limits<double>::quiet_NaN();
     return sucess;
 }
@@ -146,7 +155,7 @@ extern "C" CRresult cr_cfg_safety_joint_limit_get(RobotHandle, SafetyLimitsMode 
     if (robot.limitDelayMs) std::this_thread::sleep_for(std::chrono::milliseconds(robot.limitDelayMs));
     if (robot.cancelOnLimitRead && robot.limitReads >= robot.cancelOnLimitRead) robot.cancelled = true;
     const double bound = mode == mode_Reduced ? robot.reducedLimit : robot.limit;
-    *limit = {180, -bound, bound};
+    *limit = {mode == mode_Reduced ? robot.reducedSpeed : 180, -bound, bound};
     if (robot.badLimit) limit->minJointPosition = std::numeric_limits<double>::quiet_NaN();
     return robot.limitCode;
 }
@@ -166,6 +175,17 @@ extern "C" CRresult cr_move_line(RobotHandle, PointControlPara command, BOOL blo
     robot.commands.push_back(command);
     return robot.lineCode;
 }
+extern "C" CRresult cr_move_joint(RobotHandle, PointControlPara command, BOOL block) {
+    require(!block && command.coordinateType == jointCoordinate && command.tcpID < 0 &&
+            command.pointTransType == pointTransStop && command.motiontriggerMode == MovetriggerbyOnlyRpc,
+            "invalid joint command mode");
+    for (int axis = 0; axis < ROB_AXIS_NUM; ++axis)
+        require(command.jointpos[axis] == jointTarget[axis] && command.pose[axis] == 0 &&
+                command.speed[axis] == std::min(5.0, robot.reducedSpeed) && command.acc[axis] == 20,
+                "incorrect joint axes, units or speed");
+    robot.command = command; robot.issued = true; robot.jointMove = true; ++robot.sends;
+    return robot.lineCode;
+}
 extern "C" CRresult cr_moveControl(RobotHandle, MoveType type) {
     require(type == DecStop, "SDK motion must use deceleration stop");
     ++robot.stops;
@@ -175,6 +195,43 @@ extern "C" CRresult cr_moveControl(RobotHandle, MoveType type) {
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     try {
+        moveJoints({60, 350});
+        require(robot.sends == 1 && robot.stops == 0 && robot.polls >= 4 && robot.limitReads == 12 &&
+                robot.lookups == 0 && robot.inverseTargets.empty() && robot.actualJoints == jointTarget,
+                "joint arrival bypassed settling, used Cartesian APIs or ignored the actual angles");
+        robot.reset(); robot.reducedSpeed = 3;
+        moveJoints();
+        require(robot.command.speed[0] == 3, "joint command exceeded reduced-mode speed limit");
+        for (int failure = 0; failure < 9; ++failure) {
+            robot.reset();
+            switch (failure) {
+            case 0: robot.reducedLimit = 80; break;
+            case 1: robot.actualJoints[0] = 400; break;
+            case 2: robot.badJoint = true; break;
+            case 3: robot.badLimit = true; break;
+            case 4: robot.preflightMoving = true; break;
+            case 5: robot.fault = true; break;
+            case 6: robot.jointDrift = 1; break;
+            case 7: robot.cancelOnLimitRead = 4; break;
+            case 8: robot.reducedSpeed = std::numeric_limits<double>::quiet_NaN(); break;
+            }
+            rejects([] { moveJoints(); });
+            require(robot.sends == 0, "unsafe joint preflight dispatched motion");
+        }
+        for (int failure = 0; failure < 6; ++failure) {
+            robot.reset();
+            switch (failure) {
+            case 0: robot.lineCode = sdkError; break;
+            case 1: robot.cancelOnPoll = 1; break;
+            case 2: robot.alwaysMoving = true; break;
+            case 3: robot.arrivalAngleError = 360; break;
+            case 4: robot.neverReach = true; break;
+            }
+            rejects([&] { moveJoints({0, 170}, [&] { if (failure == 5) robot.badJoint = true; }); });
+            require(robot.sends == 1 && robot.stops == 1,
+                    "joint command failure, cancellation or invalid arrival bypassed stop");
+        }
+        robot.reset();
         // A 90-degree TCP orientation moves the flange in X rather than Z.
         const auto flange = collection::tcpTargetToFlange(target, robot.offset);
         require(std::abs(flange[0] - 400) < 1e-9 && std::abs(flange[1] + 100) < 1e-9 &&

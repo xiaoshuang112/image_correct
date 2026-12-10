@@ -11,6 +11,13 @@ CollectCard {
     property bool pageVisible: true
     property bool tcpReady: false
     signal savePoseRequested()
+    signal saveJointAnglesRequested()
+    property var jointTargetValues: []
+    property string jointFeedback: ""
+    readonly property bool jointTargetPending: jointTargetValues.length === 6
+    readonly property bool jointReady: controller.robotConnected && controller.jointAnglesReady
+                                       && controller.jointAngleValues.length === 6
+    readonly property bool canMoveJoints: jointReady && jointTargetPending && !locked && !jogHeld && pageVisible && windowReady
     property bool targetDraft: false
     property var draftTexts: []
     property string feedback: ""
@@ -31,7 +38,7 @@ CollectCard {
     readonly property string reason: controller.motionFault ? "停止尚未确认，请重试停止" : locked ? controller.manualMoveProgress || "操作进行中" : !controller.robotConnected ? "连接机器人后可示教" : !controller.selectedTcp ? "请选择 TCP 工具" : !poseReady ? controller.tcpPoseStatus || "位姿已过期，等待新数据" : !speedsValid ? "请填写有效的手动速度" : targetDraft ? parsed.valid ? "目标待执行 · 长按微调已暂停" : "请输入六个有效目标数值" : "长按 ± 250 ms 开始微调，松开停止 · BASE"
     padding: 8
     implicitWidth: 480
-    implicitHeight: 208
+    implicitHeight: 243
     function format(value) { return Number(value).toFixed(2) }
     function beginEdit(axis, value) {
         var next = targetDraft ? draftTexts.slice() : actualValues.map(function(v) { return Number(v).toString() })
@@ -72,6 +79,14 @@ CollectCard {
         controller.moveTcpToDisplay(targetText, controller.orientationMode)
         if (controller.manualMoveActive) { targetDraft = false; draftTexts = [] }
     }
+    function moveJointTarget() {
+        if (!canMoveJoints) return
+        controller.moveToJointAngles(jointTargetValues.join(","))
+        if (controller.manualMoveActive) {
+            jointTargetValues = []
+            jointFeedback = ""
+        }
+    }
     onWindowReadyChanged: if (!windowReady) stopJog()
     onPageVisibleChanged: if (!pageVisible) stopJog()
     Component.onCompleted: lastSelectedTcp = controller.selectedTcp
@@ -104,7 +119,23 @@ CollectCard {
         function onTcpToolsChanged() {
             if (card.lastSelectedTcp !== card.controller.selectedTcp) { card.stopJog(); card.targetDraft = false; card.draftTexts = []; card.lastSelectedTcp = card.controller.selectedTcp }
         }
-        function onRobotConnectedChanged() { if (!card.controller.robotConnected) card.stopJog() }
+        function onJointAnglesImported(coordinates, error) {
+            if (error) {
+                card.jointTargetValues = []
+                card.jointFeedback = error
+                return
+            }
+            var result = card.controller.parseTcpTarget(coordinates)
+            card.jointTargetValues = result.valid ? result.values : []
+            card.jointFeedback = result.error
+        }
+        function onRobotConnectedChanged() {
+            if (!card.controller.robotConnected) {
+                card.stopJog()
+                card.jointTargetValues = []
+                card.jointFeedback = ""
+            }
+        }
     }
     ColumnLayout {
         anchors.fill: parent; spacing: 5
@@ -181,7 +212,7 @@ CollectCard {
             Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
             CompactSelector {
                 objectName: "orientationModeSelector"
-                Layout.preferredWidth: card.narrow ? 82 : 104; Layout.preferredHeight: 30; implicitHeight: 30
+                Layout.preferredWidth: 112; Layout.preferredHeight: 30; implicitHeight: 30
                 font.family: Theme.sans; font.pixelSize: Theme.meta
                 model: ["轴角", "欧拉角 ZYX"]; currentIndex: card.controller.orientationMode === "euler" ? 1 : 0
                 enabled: !card.locked && !card.jogHeld && (!card.targetDraft || card.parsed.valid)
@@ -206,10 +237,9 @@ CollectCard {
             }
         }
 
-        // Row 2 & 3: Full-width 3x2 Axis Cards with RGB accent bars, unit labels, inline actual readout, and 250ms hold fill
-        GridLayout {
-            objectName: "teachAxes"; columns: 3; Layout.fillWidth: true; Layout.fillHeight: true
-            columnSpacing: card.narrow ? 5 : 8; rowSpacing: 5
+        RowLayout {
+            objectName: "teachAxes"; Layout.fillWidth: true; Layout.preferredHeight: 69
+            spacing: card.narrow ? 4 : 8
             Repeater {
                 model: [
                     {name: "X", unit: "mm"}, {name: "Y", unit: "mm"}, {name: "Z", unit: "mm"},
@@ -217,7 +247,7 @@ CollectCard {
                 ]
                 Rectangle {
                     id: axisCard; property int axis: index
-                    Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredHeight: 58; Layout.fillHeight: true
+                    Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1; Layout.fillHeight: true
                     radius: Theme.radiusControl
                     color: Theme.surfaceAlt
                     border.width: 1
@@ -240,48 +270,45 @@ CollectCard {
                             HmiText { text: modelData.unit; color: Theme.ink3; font.family: Theme.mono; font.pixelSize: Theme.micro }
                             Item { Layout.fillWidth: true }
                             HmiText {
-                                visible: card.targetDraft && card.poseReady
+                                visible: !card.narrow && card.targetDraft && card.poseReady
+                                Layout.maximumWidth: Math.max(0, axisCard.width - 48)
                                 text: "实际 " + (card.poseReady ? card.format(card.actualValues[axisCard.axis]) : "—")
                                 color: Theme.ink3; font.family: Theme.mono; font.pixelSize: Theme.micro
                                 elide: Text.ElideRight; wrapMode: Text.NoWrap
                             }
                         }
+                        CollectField {
+                            objectName: "tcpAxis" + axisCard.axis
+                            Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredHeight: 25
+                            text: card.targetDraft ? (card.draftTexts[axisCard.axis] || "") : card.poseReady ? card.format(card.actualValues[axisCard.axis]) : "—"
+                            horizontalAlignment: TextInput.AlignHCenter
+                            font.pixelSize: card.narrow ? Theme.meta : Theme.body
+                            leftPadding: 2; rightPadding: 2
+                            topPadding: 1; bottomPadding: 1
+                            enabled: !card.locked && !card.jogHeld && card.poseReady
+                            draft: card.targetDraft
+                            invalid: card.targetDraft && (text.trim() === "" || !isFinite(Number(text)))
+                            onTextEdited: card.beginEdit(axisCard.axis, text)
+                            Keys.onReturnPressed: event.accepted = true
+                            Keys.onEnterPressed: event.accepted = true
+                            Keys.onSpacePressed: event.accepted = true
+                            ToolTip.visible: hovered
+                            ToolTip.text: card.targetDraft ? "目标 · " + text + " " + modelData.unit : "当前坐标 · 编辑后冻结六个目标值"
+                        }
                         RowLayout {
-                            Layout.fillWidth: true; Layout.preferredHeight: 40; spacing: card.narrow ? 2 : 4
+                            Layout.fillWidth: true; Layout.fillHeight: true; spacing: card.narrow ? 2 : 4
                             Repeater {
-                                model: 3
+                                model: [-1, 1]
                                 Loader {
-                                    property int slot: index
-                                    Layout.fillWidth: slot === 1
-                                    Layout.preferredWidth: slot === 1 ? -1 : card.narrow ? 26 : 32
-                                    Layout.minimumWidth: slot === 1 ? 34 : card.narrow ? 26 : 32
-                                    Layout.preferredHeight: 40
-                                    sourceComponent: slot === 1 ? valueField : jogButton
-                                    Component {
-                                        id: valueField
-                                        CollectField {
-                                            objectName: "tcpAxis" + axisCard.axis
-                                            implicitHeight: 40
-                                            text: card.targetDraft ? (card.draftTexts[axisCard.axis] || "") : card.poseReady ? card.format(card.actualValues[axisCard.axis]) : "—"
-                                            horizontalAlignment: TextInput.AlignHCenter
-                                            font.pixelSize: card.narrow ? Theme.meta : Theme.body
-                                            leftPadding: 2; rightPadding: 2
-                                            enabled: !card.locked && !card.jogHeld && card.poseReady
-                                            draft: card.targetDraft
-                                            invalid: card.targetDraft && (text.trim() === "" || !isFinite(Number(text)))
-                                            onTextEdited: card.beginEdit(axisCard.axis, text)
-                                            Keys.onReturnPressed: event.accepted = true
-                                            Keys.onEnterPressed: event.accepted = true
-                                            Keys.onSpacePressed: event.accepted = true
-                                            ToolTip.visible: hovered
-                                            ToolTip.text: card.targetDraft ? "输入目标 · " + (axisCard.axis < 3 ? "mm" : "°") : "当前坐标 · 编辑后冻结六个目标值"
-                                        }
-                                    }
+                                    property int sign: modelData
+                                    Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1
+                                    Layout.fillHeight: true
+                                    sourceComponent: jogButton
                                     Component {
                                         id: jogButton
                                         Rectangle {
-                                            id: jog; objectName: "jog" + axisCard.axis + (slot === 0 ? "Minus" : "Plus")
-                                            property bool ownHold: card.heldAxis === axisCard.axis && card.heldSign === (slot === 0 ? -1 : 1)
+                                            id: jog; objectName: "jog" + axisCard.axis + (sign < 0 ? "Minus" : "Plus")
+                                            property bool ownHold: card.heldAxis === axisCard.axis && card.heldSign === (sign)
                                             property bool joggingNow: ownHold && card.lease > 0
                                             enabled: card.canJog || ownHold
                                             opacity: enabled ? 1 : 0.38; radius: Theme.radiusControl; clip: true
@@ -305,10 +332,10 @@ CollectCard {
                                                 if (ownHold) chargeAnim.restart()
                                                 else { chargeAnim.stop(); chargeFill.width = 0 }
                                             }
-                                            HmiText { anchors.centerIn: parent; text: slot === 0 ? "−" : "+"; font.pixelSize: 18; color: jog.ownHold ? Theme.white : Theme.ink }
+                                            HmiText { anchors.centerIn: parent; text: sign < 0 ? "−" : "+"; font.pixelSize: 18; color: jog.ownHold ? Theme.white : Theme.ink }
                                             MouseArea {
-                                                id: jogArea; objectName: "jogSurface" + axisCard.axis + (slot === 0 ? "Minus" : "Plus"); anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.LeftButton
-                                                onPressed: card.pressJog(axisCard.axis, slot === 0 ? -1 : 1)
+                                                id: jogArea; objectName: "jogSurface" + axisCard.axis + (sign < 0 ? "Minus" : "Plus"); anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.LeftButton
+                                                onPressed: card.pressJog(axisCard.axis, sign)
                                                 onReleased: if (jog.ownHold) card.stopJog()
                                                 onCanceled: if (jog.ownHold) card.stopJog()
                                                 onExited: if (jog.ownHold) card.stopJog()
@@ -324,7 +351,46 @@ CollectCard {
             }
         }
 
-        // Row 4: Action bar + inline actual pose summary when editing
+        RowLayout {
+            objectName: "jointAxes"; Layout.fillWidth: true; Layout.preferredHeight: 48
+            spacing: card.narrow ? 4 : 8
+            Repeater {
+                model: 6
+                Rectangle {
+                    Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1; Layout.fillHeight: true
+                    radius: Theme.radiusControl
+                    color: Theme.surfaceAlt
+                    border.width: 1
+                    border.color: Theme.hairline
+                    ColumnLayout {
+                        anchors.fill: parent; anchors.margins: 3; spacing: 0
+                        HmiText {
+                            text: "J" + (index + 1) + " · 实际 °"
+                            font.family: Theme.mono; font.weight: Font.DemiBold; font.pixelSize: Theme.micro
+                            Layout.alignment: Qt.AlignHCenter
+                        }
+                        HmiText {
+                            objectName: "jointAxis" + index
+                            Layout.fillWidth: true; Layout.minimumWidth: 0
+                            horizontalAlignment: Text.AlignHCenter
+                            font.family: Theme.mono; font.pixelSize: Theme.meta; color: card.jointReady ? Theme.ink : Theme.ink3
+                            text: card.jointReady ? card.format(card.controller.jointAngleValues[index]) : "—"
+                            elide: Text.ElideRight; wrapMode: Text.NoWrap
+                        }
+                        HmiText {
+                            objectName: "jointTargetAxis" + index
+                            visible: card.jointTargetPending
+                            Layout.fillWidth: true; Layout.minimumWidth: 0
+                            horizontalAlignment: Text.AlignHCenter
+                            font.family: Theme.mono; font.pixelSize: Theme.micro; color: Theme.warningText
+                            text: card.jointTargetPending ? "目标 " + card.format(card.jointTargetValues[index]) : ""
+                            elide: Text.ElideRight; wrapMode: Text.NoWrap
+                        }
+                    }
+                }
+            }
+        }
+
         RowLayout {
             objectName: "teachActionRow"; Layout.fillWidth: true; Layout.preferredHeight: 30; spacing: card.narrow ? 4 : 6
             CollectButton {
@@ -341,7 +407,7 @@ CollectCard {
                 onClicked: card.useCurrent()
             }
             CollectButton {
-                objectName: "importCoordinatesButton"; text: "导入 JSON"; small: true
+                objectName: "importCoordinatesButton"; text: "导入 TCP"; small: true
                 Layout.preferredHeight: 30; implicitHeight: 30; leftPadding: 8; rightPadding: 8
                 enabled: !card.locked && !card.jogHeld && !card.controller.coordinatesImporting
                 onClicked: card.controller.chooseTcpCoordinateFile()
@@ -373,6 +439,44 @@ CollectCard {
                 Keys.onEnterPressed: event.accepted = true
                 Keys.onSpacePressed: event.accepted = true
                 onClicked: card.moveTarget()
+            }
+        }
+        RowLayout {
+            objectName: "jointActionRow"; Layout.fillWidth: true; Layout.preferredHeight: 30; spacing: card.narrow ? 4 : 6
+            CollectButton {
+                objectName: "saveJointAnglesButton"; text: "保存当前关节角"; small: true
+                Layout.preferredHeight: 30; implicitHeight: 30; leftPadding: 8; rightPadding: 8
+                enabled: card.jointReady && !card.locked && !card.jogHeld
+                onClicked: card.saveJointAnglesRequested()
+            }
+            CollectButton {
+                objectName: "importJointAnglesButton"; text: "导入关节角"; small: true
+                Layout.preferredHeight: 30; implicitHeight: 30; leftPadding: 8; rightPadding: 8
+                enabled: !card.locked && !card.jogHeld && !card.controller.coordinatesImporting
+                onClicked: card.controller.chooseJointAngleFile()
+            }
+            HmiText {
+                id: jointSummary
+                objectName: "jointTargetSummary"
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                text: card.jointFeedback || (card.jointTargetPending
+                      ? "目标待执行"
+                      : card.jointReady ? "实时关节角" : card.controller.robotConnected ? "等待关节角更新" : "机器人未连接")
+                color: card.jointFeedback || card.jointTargetPending ? Theme.warningText : Theme.ink2
+                font.pixelSize: Theme.meta; elide: Text.ElideRight; wrapMode: Text.NoWrap
+                HoverHandler { id: jointSummaryHover }
+                ToolTip.visible: jointSummaryHover.hovered && (card.jointTargetPending || card.jointFeedback !== "")
+                ToolTip.text: card.jointFeedback || "目标 · " + card.jointTargetValues.join(", ") + " °"
+            }
+            CollectButton {
+                objectName: "moveJointAnglesButton"; text: "移动到目标关节角"; small: true; primary: true
+                Layout.preferredHeight: 30; implicitHeight: 30; leftPadding: 10; rightPadding: 10
+                enabled: card.canMoveJoints
+                focusPolicy: Qt.NoFocus
+                Keys.onReturnPressed: event.accepted = true
+                Keys.onEnterPressed: event.accepted = true
+                Keys.onSpacePressed: event.accepted = true
+                onClicked: card.moveJointTarget()
             }
         }
     }

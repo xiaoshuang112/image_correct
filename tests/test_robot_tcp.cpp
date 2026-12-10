@@ -33,6 +33,8 @@ int count = 2, lookups = 0, poseReads = 0;
 CRresult listCode = sucess, currentCode = sucess, lookupCode = sucess, poseCode = sucess;
 TCPMsg current = tools[0], assigned = tools[1];
 bool nonFinitePose = false;
+int jointCount = ROB_AXIS_NUM;
+CRresult jointCode = sucess;
 double lastOffset[ROB_AXIS_NUM]{};
 }
 
@@ -59,6 +61,11 @@ extern "C" CRresult cr_get_AssignTCP_Pose(RobotHandle, double* offset, double* p
     return poseCode;
 }
 
+extern "C" CRresult cr_get_jointActualPos(RobotHandle, double* output) {
+    for (int axis = 0; axis < jointCount; ++axis) output[axis] = -300 + axis * 120;
+    return jointCode;
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     const auto error = static_cast<CRresult>(1);
@@ -72,6 +79,17 @@ int main(int argc, char** argv) {
                 "1,2,3,4,5,6 7", "1;2;3;4;5;6", "1,2,3,4,5,1_000"})
             rejects([&] { collection::parseTcpTarget(QString::fromUtf8(text)); }, "invalid target accepted");
         require(lookups == originalLookups, "pure parser contacted SDK");
+        const auto parsedJoints = collection::parseJointTarget(" -300，-180,-60,60,180,300 ");
+        require(parsedJoints == std::array<double, ROB_AXIS_NUM>{-300, -180, -60, 60, 180, 300},
+                "joint parser changed absolute degrees or axis order");
+        rejects([] { collection::parseJointTarget("1,2,3,4,5,6,7"); }, "joint parser accepted extra axis");
+        rejects([] { collection::parseJointTarget("1,2,3,4,5,NaN"); }, "joint parser accepted NaN");
+        require(collection::readJointAngles(1) == parsedJoints, "joint telemetry did not return actual degrees");
+        jointCount = ROB_AXIS_NUM - 1;
+        rejects([] { collection::readJointAngles(1); }, "partial joint telemetry accepted");
+        jointCount = ROB_AXIS_NUM;
+        jointCode = error;
+        rejects([] { collection::readJointAngles(1); }, "joint SDK error ignored");
         auto list = collection::readTcpList(1);
         require(list.names == QStringList{"probe-a", "probe-b"} && list.current == "probe-a", "TCP list order/default changed");
         count = TCP_MAX_NUM;

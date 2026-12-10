@@ -104,8 +104,18 @@ ApplicationWindow {
         else if (count < seenCount) { shutterFlash.stop(); flash.opacity = 0 }
         seenCount = count; historyReady = true
     }
-    function savePose() { pointName.text = ""; poseEditorOpen = true; poseDialog.open(); pointName.forceActiveFocus() }
-    function confirmPose() { if (tcpReady && !busy) controller.saveTcpPose(pointName.text) }
+    function openPoseEditor(joints) {
+        poseDialog.joints = joints
+        pointName.text = ""
+        poseEditorOpen = true
+        poseDialog.open()
+        pointName.forceActiveFocus()
+    }
+    function confirmPose() {
+        if (!poseDialog.telemetryReady || interactionLocked) return
+        if (poseDialog.joints) controller.saveJointAngles(pointName.text)
+        else controller.saveTcpPose(pointName.text)
+    }
     onPageChanged: teach.stopJog()
     Binding {
         target: root.controller; property: "previewVisible"
@@ -171,7 +181,8 @@ ApplicationWindow {
             if (root.hasFrame) root.updateFrameMetadataText()
         }
         function onStatusMessageChanged() {
-            if (root.poseEditorOpen && root.controller.statusMessage.indexOf("TCP 坐标已保存：") === 0) poseDialog.close()
+            const prefix = poseDialog.joints ? "关节角已保存" : "TCP 坐标已保存："
+            if (poseDialog.visible && root.controller.statusMessage.indexOf(prefix) === 0) poseDialog.close()
         }
         function onRobotConnectedChanged() { if (!root.controller.robotConnected) poseDialog.close() }
     }
@@ -774,13 +785,13 @@ ApplicationWindow {
                         }
                     }
 
-                    // LOWER CARD: UNIFIED FULL-WIDTH 3x2 TCP TEACHING DECK
                     TcpTeachCard {
-                        id: teach; Layout.fillWidth: true; Layout.preferredHeight: 208; Layout.minimumHeight: 208
+                        id: teach; Layout.fillWidth: true; Layout.minimumHeight: implicitHeight; Layout.preferredHeight: implicitHeight
                         controller: root.controller; locked: root.busy; tcpReady: root.tcpReady
                         windowReady: root.active && root.visible && root.visibility !== Window.Minimized
                         pageVisible: root.page === "main"
-                        onSavePoseRequested: root.savePose()
+                        onSavePoseRequested: root.openPoseEditor(false)
+                        onSaveJointAnglesRequested: root.openPoseEditor(true)
                     }
                 }
             }
@@ -792,17 +803,22 @@ ApplicationWindow {
 
     // ==================== SAVE TCP POSE DIALOG ====================
     Dialog {
-        id: poseDialog; objectName: "savePoseDialog"; anchors.centerIn: parent; width: Math.min(480, root.width - 32); modal: true; title: "保存 TCP 坐标"; closePolicy: Popup.CloseOnEscape
+        id: poseDialog
+        property bool joints: false
+        readonly property bool telemetryReady: joints ? teach.jointReady : root.tcpReady
+        objectName: "savePoseDialog"
+        anchors.centerIn: parent; width: Math.min(480, root.width - 32); modal: true
+        title: joints ? "保存机器人关节角" : "保存 TCP 坐标"; closePolicy: Popup.CloseOnEscape
         header: HmiText { objectName: "poseDialogTitle"; text: poseDialog.title; color: Theme.ink; font.pixelSize: Theme.appTitle; font.weight: Font.DemiBold; padding: 18 }
         onClosed: root.poseEditorOpen = false
         background: Rectangle { color: Theme.surface; border.color: Theme.hairlineStrong; radius: Theme.radiusCard }
         contentItem: ColumnLayout {
             spacing: 14
-            HmiText { text: "当前工具：" + root.controller.selectedTcp; Layout.fillWidth: true; color: Theme.ink }
+            HmiText { text: poseDialog.joints ? "保存当前 J1–J6（°）" : "当前工具：" + root.controller.selectedTcp; Layout.fillWidth: true; color: Theme.ink }
             HmiText { text: "点位名称 · 留空使用时间戳"; Layout.fillWidth: true; font.pixelSize: Theme.meta }
-            CollectField { id: pointName; objectName: "pointNameInput"; mono: false; Layout.fillWidth: true; enabled: root.tcpReady && !root.interactionLocked; onAccepted: root.confirmPose(); Keys.onEscapePressed: { poseDialog.close(); event.accepted = true } }
+            CollectField { id: pointName; objectName: "pointNameInput"; mono: false; Layout.fillWidth: true; enabled: poseDialog.telemetryReady && !root.interactionLocked; onAccepted: root.confirmPose(); Keys.onEscapePressed: { poseDialog.close(); event.accepted = true } }
             HmiText { Layout.fillWidth: true; text: root.controller.statusMessage; font.pixelSize: Theme.meta }
-            RowLayout { Item { Layout.fillWidth: true } CollectButton { text: "返回"; quiet: true; onClicked: poseDialog.close() } CollectButton { objectName: "confirmPoseButton"; text: "保存点位"; primary: true; enabled: root.tcpReady && !root.interactionLocked; onClicked: root.confirmPose() } }
+            RowLayout { Item { Layout.fillWidth: true } CollectButton { text: "返回"; quiet: true; onClicked: poseDialog.close() } CollectButton { objectName: "confirmPoseButton"; text: "保存点位"; primary: true; enabled: poseDialog.telemetryReady && !root.interactionLocked; onClicked: root.confirmPose() } }
         }
     }
 }

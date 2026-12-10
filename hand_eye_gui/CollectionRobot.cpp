@@ -52,6 +52,7 @@ void CollectionController::connectRobot() {
     const auto port = m_robotPort;
     beginCollectionOperation();
     invalidateTcpPose("正在连接机器人…");
+    invalidateJointAngles();
     setStatus("正在连接机器人并检查上电使能状态…");
     try {
         m_collectionThread = std::thread([this, ip, password, port] {
@@ -102,12 +103,14 @@ void CollectionController::disconnectRobot() {
     const auto session = robotSession();
     if (!session) {
         invalidateTcpPose("机器人未连接");
+        invalidateJointAngles();
         return;
     }
     beginCollectionOperation();
     m_robotDisconnecting = true;
     session->closing = true;
     invalidateTcpPose("正在断开机器人…");
+    invalidateJointAngles();
     setStatus("正在等待机器人读取结束并断开连接…");
     const QPointer<CollectionController> guard(this);
     const auto delivery = m_robotDelivery;
@@ -194,15 +197,41 @@ void CollectionController::applyTcpSample(const std::shared_ptr<RobotSession>& s
     m_tcpPoseTool = tool;
     m_tcpPoseAge.start();
     m_tcpPoseDeliveryLagMs = std::max<qint64>(0, QDateTime::currentMSecsSinceEpoch() - timestamp);
-    if (m_manualMoveActive && !jogActive() && !m_cancelRequested && m_manualMoveProgress != "TCP 移动 · 正在到位及稳定等待") {
-        m_manualMoveProgress = "TCP 移动 · 正在到位及稳定等待";
-        emit collectionChanged();
-    }
     emit tcpPoseChanged();
 }
 
+bool CollectionController::jointAnglesReady() const {
+    return m_robotConnected && m_jointAngleValues.size() == ROB_AXIS_NUM &&
+        m_jointAngleAge.isValid() && m_jointAngleAge.elapsed() + m_jointAngleDeliveryLagMs <= poseFreshnessMs;
+}
+
+QVariantList CollectionController::jointAngleValues() const {
+    return jointAnglesReady() ? m_jointAngleValues : QVariantList{};
+}
+
+void CollectionController::invalidateJointAngles() {
+    if (m_jointAngleValues.isEmpty()) return;
+    m_jointAngleValues.clear();
+    m_jointAngleAge.invalidate();
+    emit jointAnglesChanged();
+}
+
+void CollectionController::applyJointAngleSample(const std::shared_ptr<RobotSession>& session,
+    const QVariantList& values, qint64 timestamp) {
+    if (!m_robotConnected || m_robotSession != session || session->closing) return;
+    const auto deliveryLag = QDateTime::currentMSecsSinceEpoch() - timestamp;
+    if (values.size() != ROB_AXIS_NUM || deliveryLag > poseFreshnessMs) {
+        invalidateJointAngles();
+        return;
+    }
+    m_jointAngleValues = values;
+    m_jointAngleAge.start();
+    m_jointAngleDeliveryLagMs = std::max<qint64>(0, deliveryLag);
+    emit jointAnglesChanged();
+}
+
 std::function<void()> CollectionController::tcpSamplingCallback(const std::shared_ptr<RobotSession>& session) {
-    if (!session || m_selectedTcp.isEmpty()) return {};
+    if (!session) return {};
     const auto generation = m_tcpPoseGeneration;
     const auto tool = m_selectedTcp;
     const QPointer<CollectionController> guard(this);
@@ -212,19 +241,37 @@ std::function<void()> CollectionController::tcpSamplingCallback(const std::share
         const auto start = std::chrono::steady_clock::now();
         if (session->closing || start - *lastRead < std::chrono::milliseconds(200)) return;
         *lastRead = start;
-        QVariantList values;
-        QString error;
+        if (!tool.isEmpty()) {
+            QVariantList values;
+            QString error;
+            qint64 timestamp = 0;
+            try {
+                const auto result = collection::readTcpPose(session->handle, tool);
+                if (std::chrono::steady_clock::now() - start > std::chrono::milliseconds(poseFreshnessMs))
+                    throw std::runtime_error("TCP 位姿读取超时，等待新数据");
+                for (double value : result.pose) values << value;
+                timestamp = QDateTime::currentMSecsSinceEpoch();
+            } catch (const std::exception& failure) { error = QString::fromUtf8(failure.what()); }
+            catch (...) { error = "TCP 位姿读取发生未知异常"; }
+            QMetaObject::invokeMethod(delivery.get(), [guard, session, generation, tool, values, error, timestamp] {
+                if (guard) guard->applyTcpSample(session, generation, tool, values, error, timestamp);
+            }, Qt::QueuedConnection);
+        }
+        if (session->closing) return;
+        QVariantList angles;
         qint64 timestamp = 0;
         try {
-            const auto result = collection::readTcpPose(session->handle, tool);
-            if (std::chrono::steady_clock::now() - start > std::chrono::milliseconds(poseFreshnessMs))
-                throw std::runtime_error("TCP 位姿读取超时，等待新数据");
-            for (double value : result.pose) values << value;
-            timestamp = QDateTime::currentMSecsSinceEpoch();
-        } catch (const std::exception& failure) { error = QString::fromUtf8(failure.what()); }
-        catch (...) { error = "TCP 位姿读取发生未知异常"; }
-        QMetaObject::invokeMethod(delivery.get(), [guard, session, generation, tool, values, error, timestamp] {
-            if (guard) guard->applyTcpSample(session, generation, tool, values, error, timestamp);
+            const auto jointStart = std::chrono::steady_clock::now();
+            const auto actual = collection::readJointAngles(session->handle);
+            if (std::chrono::steady_clock::now() - jointStart <= std::chrono::milliseconds(poseFreshnessMs)) {
+                for (const double value : actual) angles << value;
+                timestamp = QDateTime::currentMSecsSinceEpoch();
+            }
+        } catch (...) {
+            // Discard failed samples so the UI cannot offer stale actual angles.
+        }
+        QMetaObject::invokeMethod(delivery.get(), [guard, session, angles, timestamp] {
+            if (guard) guard->applyJointAngleSample(session, angles, timestamp);
         }, Qt::QueuedConnection);
     };
 }
@@ -232,7 +279,8 @@ std::function<void()> CollectionController::tcpSamplingCallback(const std::share
 void CollectionController::pollTcpPose() {
     if (m_tcpPoseValid && m_tcpPoseAge.elapsed() + m_tcpPoseDeliveryLagMs > poseFreshnessMs)
         invalidateTcpPose("TCP 位姿数据已过期，等待新数据");
-    if (!m_robotConnected || m_selectedTcp.isEmpty() || m_collectionBusy) return;
+    if (!m_jointAngleValues.isEmpty() && !jointAnglesReady()) invalidateJointAngles();
+    if (!m_robotConnected || m_collectionBusy) return;
     const auto session = robotSession();
     if (!session || session->closing || session->telemetryInFlight.exchange(true)) return;
     const auto sample = tcpSamplingCallback(session);
@@ -247,6 +295,7 @@ void CollectionController::pollTcpPose() {
     } catch (const std::exception& error) {
         session->telemetryInFlight = false;
         invalidateTcpPose(QString::fromUtf8(error.what()));
+        invalidateJointAngles();
     }
 }
 

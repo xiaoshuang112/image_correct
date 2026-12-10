@@ -754,9 +754,18 @@ void CollectionController::refreshTcpTools() {
 }
 
 void CollectionController::saveTcpPose(const QString& name) {
+    saveStandalonePoint(name, false);
+}
+
+void CollectionController::saveJointAngles(const QString& name) {
+    saveStandalonePoint(name, true);
+}
+
+void CollectionController::saveStandalonePoint(const QString& name, bool joint) {
     if (m_collectionBusy) return;
-    if (!m_robotConnected) { setStatus("请先连接机器人再保存 TCP 坐标"); return; }
-    if (m_selectedTcp.isEmpty() || !m_tcpNames.contains(m_selectedTcp)) {
+    const QString label = joint ? "关节角" : "TCP 坐标";
+    if (!m_robotConnected) { setStatus("请先连接机器人再保存 " + label); return; }
+    if (!joint && (m_selectedTcp.isEmpty() || !m_tcpNames.contains(m_selectedTcp))) {
         setStatus("请选择有效的 TCP 工具"); return;
     }
     const QString pointName = name.trimmed();
@@ -773,14 +782,14 @@ void CollectionController::saveTcpPose(const QString& name) {
     QString fileTool;
     for (QChar c : selected)
         fileTool += c.unicode() < 32 || QStringLiteral("\\/:*?\"<>|").contains(c) ? QChar('_') : c;
-    const QString base = "tcp_" + fileTool + "_" +
+    const QString base = (joint ? QStringLiteral("joint_") : "tcp_" + fileTool + "_") +
         (pointName.isEmpty() ? time.toString("yyyyMMdd_HHmmss_zzz") : pointName);
     const auto handle = m_robotHandle;
     const auto session = robotSession();
     beginCollectionOperation();
-    setStatus("正在读取 TCP 坐标：" + selected + "…");
+    setStatus(joint ? QStringLiteral("正在读取关节角…") : "正在读取 TCP 坐标：" + selected + "…");
     try {
-        m_collectionThread = std::thread([this, handle, directory, base, selected, session]() {
+        m_collectionThread = std::thread([this, handle, directory, base, selected, session, joint, label]() {
             auto robotLock = session->acquire(m_cancelRequested);
             if (!robotLock.owns_lock()) {
                 QMetaObject::invokeMethod(this, [this] { finishCollectionOperation("操作已取消"); }, Qt::QueuedConnection);
@@ -788,15 +797,21 @@ void CollectionController::saveTcpPose(const QString& name) {
             }
             QString message; bool saved = false;
             try {
-                const auto tcp = collection::readTcpPose(handle, selected);
-                if (m_cancelRequested) throw std::runtime_error("点位保存已取消");
                 QString path;
-                message = collection::saveStandaloneTcpPose(directory, base, tcp.pose.data(),
-                    tcp.name, tcp.offset.data(), path);
+                if (joint) {
+                    const auto angles = collection::readJointAngles(handle);
+                    if (m_cancelRequested) throw std::runtime_error("点位保存已取消");
+                    message = collection::saveStandaloneJointAngles(directory, base, angles.data(), path);
+                } else {
+                    const auto tcp = collection::readTcpPose(handle, selected);
+                    if (m_cancelRequested) throw std::runtime_error("点位保存已取消");
+                    message = collection::saveStandaloneTcpPose(directory, base, tcp.pose.data(),
+                        tcp.name, tcp.offset.data(), path);
+                }
                 saved = !path.isEmpty();
-                if (saved) message = "TCP 坐标已保存：" + QFileInfo(path).fileName();
+                if (saved) message = label + "已保存：" + QFileInfo(path).fileName();
             } catch (const std::exception& error) { message = QString::fromUtf8(error.what()); }
-            catch (...) { message = "TCP 位姿读取或保存发生未知异常"; }
+            catch (...) { message = label + "读取或保存发生未知异常"; }
             QMetaObject::invokeMethod(this, [this, message, saved]() {
                 if (saved) ++m_savedPoseCount;
                 finishCollectionOperation(message);

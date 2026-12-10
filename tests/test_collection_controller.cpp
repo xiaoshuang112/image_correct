@@ -39,6 +39,9 @@ void waitFor(const std::function<bool()>& ready, int timeoutMs = 6000) {
 const auto sdkError = static_cast<CRresult>(1);
 struct Robot {
     std::array<double, 6> pose{100, 200, 300, 180, 0, 0};
+    std::array<double, 6> joints{};
+    bool allowJointMove = false;
+    std::atomic<int> jointMoves{0};
     std::atomic<bool> moving{false}, stopWorks{false}, statusFails{false};
     std::atomic<int> lines{0}, stops{0}, destroys{0}, unexpected{0}, acceptLines{-1};
     std::atomic<double> lastSpeed{0};
@@ -51,6 +54,9 @@ struct Robot {
     bool failLine = true;
     void reset() {
         pose = {100, 200, 300, 180, 0, 0};
+        joints.fill(0);
+        allowJointMove = false;
+        jointMoves = 0;
         moving = stopWorks = statusFails = false;
         lines = stops = destroys = unexpected = 0; acceptLines = -1;
         lastSpeed = 0;
@@ -209,6 +215,39 @@ struct CollectionControllerTestAccess {
         controller.cancelCollectionOperation();
         waitFor([&] { return !controller.collectionBusy(); });
         require(!controller.motionFault(), "stop retry failed to unlock teaching");
+    }
+    static void verifyJointWorkflow(const QString& output) {
+        CollectionController controller;
+        prepare(controller, output);
+        robot.allowJointMove = true;
+        robot.joints = {-1, 2, -3, 4, -5, 6};
+        waitFor([&] { return controller.jointAnglesReady(); });
+        require(controller.selectedTcp().isEmpty() && controller.jointAngleValues()[2].toDouble() == -3,
+                "joint telemetry required a TCP tool or showed the wrong angles");
+        {
+            std::lock_guard<std::mutex> lock(controller.robotSession()->mutex);
+            robot.joints[2] = -3.25;
+        }
+        controller.saveJointAngles("home");
+        waitFor([&] { return !controller.collectionBusy(); });
+        QDirIterator saved(output, {"joint_home.json"}, QDir::Files, QDirIterator::Subdirectories);
+        require(saved.hasNext(), "named joint point was not saved");
+        QString target, error;
+        QObject::connect(&controller, &CollectionController::jointAnglesImported,
+                         [&](const QString& values, const QString& failure) { target = values; error = failure; });
+        controller.importJointAngles(QUrl::fromLocalFile(saved.next()));
+        waitFor([&] { return !controller.collectionBusy(); });
+        require(error.isEmpty() && target == "-1,2,-3.25,4,-5,6" && !robot.jointMoves && !robot.lines,
+                "saved joint point did not round-trip independently of motion");
+        {
+            std::lock_guard<std::mutex> lock(controller.robotSession()->mutex);
+            robot.joints.fill(0);
+        }
+        controller.moveToJointAngles(target);
+        waitFor([&] { return !controller.collectionBusy(); });
+        require(robot.jointMoves == 1 && !robot.lines && !controller.motionFault(),
+                "explicit joint motion did not use the joint SDK command");
+        waitFor([&] { return controller.jointAnglesReady() && controller.jointAngleValues()[0].toDouble() == -1; });
     }
     static void verifyResponsivePreview(const QString& output) {
         CameraImageProvider provider;
@@ -567,7 +606,7 @@ extern "C" CRresult cr_get_AssignTCP_Pose(RobotHandle, double* tool, double* pos
     return robot.poseReadFails ? sdkError : sucess;
 }
 extern "C" CRresult cr_get_jointActualPos(RobotHandle, double* joints) {
-    std::fill_n(joints, ROB_AXIS_NUM, 0); return sucess;
+    std::copy(robot.joints.begin(), robot.joints.end(), joints); return sucess;
 }
 extern "C" CRresult cr_kineInverse(RobotHandle, double*, double*, double* joints) {
     std::fill_n(joints, ROB_AXIS_NUM, 0); return sucess;
@@ -599,7 +638,14 @@ extern "C" CRresult cr_FaultReset(RobotHandle) { ++robot.resets; return sucess; 
 extern "C" CRresult cr_poweron(RobotHandle) { ++robot.powers; if (robot.powerFails) return sdkError; robot.mode = JointIdle; return sucess; }
 extern "C" CRresult cr_enable(RobotHandle) { ++robot.enables; robot.mode = ProgramStop; return sucess; }
 extern "C" CRresult cr_kineForward(RobotHandle, double*, double*) { ++robot.unexpected; return sdkError; }
-extern "C" CRresult cr_move_joint(RobotHandle, PointControlPara, BOOL) { ++robot.unexpected; return sdkError; }
+extern "C" CRresult cr_move_joint(RobotHandle, PointControlPara cmd, BOOL block) {
+    if (!robot.allowJointMove || block || cmd.coordinateType != jointCoordinate) {
+        ++robot.unexpected; return sdkError;
+    }
+    std::copy_n(cmd.jointpos, ROB_AXIS_NUM, robot.joints.begin());
+    ++robot.jointMoves;
+    return sucess;
+}
 extern "C" CRresult cr_move_pointControlPara_transfer(RobotHandle, PointControlParaSimple, PointControlPara*) {
     ++robot.unexpected; return sdkError;
 }
@@ -616,6 +662,7 @@ extern "C" CRresult cr_cfg_tcp_accord_name_get(RobotHandle, char* name, TCPMsg* 
     return sucess;
 }
 extern "C" CRresult cr_cfg_safety_joint_limit_get(RobotHandle, SafetyLimitsMode, int, SafetyLimitsJointAngle* limit) {
+    limit->maxJointSpeed = 180;
     limit->minJointPosition = -360;
     limit->maxJointPosition = 360;
     return sucess;
@@ -642,6 +689,10 @@ int main(int argc, char** argv) {
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temp.path());
         CollectionControllerTestAccess::verifyTeachPreferences();
         CollectionControllerTestAccess::verifyCoordinateImport(temp.path());
+        robot.reset(); robot.stopWorks = true; robot.stopCode = sucess;
+        CollectionControllerTestAccess::verifyJointWorkflow(temp.path());
+        waitFor([&] { return robot.destroys == 1; });
+        robot.reset();
         CollectionControllerTestAccess::verifyResponsivePreview(temp.path());
         CollectionControllerTestAccess::verifyPreviewVisibility(temp.path());
         robot.reset(); robot.failLine = false; robot.stopWorks = true; robot.stopCode = sucess;
