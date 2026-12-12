@@ -352,12 +352,24 @@ SharedCollectionState {
         collectionBusy = true
         ninePointProgress = "第 1/9 点 · X− / Y+ · 正在采集及保存"
     }
+    property int axesMode: 0
+    property string submittedRevision: ""
+    signal configuredPreviewChanged(var summary)
     function configuredPointSummary() {
         let items = []
-        for (let i = 1; i <= 8; ++i) items.push({number: i, rz: (i % 3 - 1) * 15})
-        return {count: 12, error: "", points: items}
+        let axes = axesMode === 0 ? [5] : axesMode === 1 ? [0, 4, 5] : [0, 1, 2, 3, 4, 5]
+        for (let i = 1; i <= 20; ++i) {
+            const a = [i % 2 ? 10 : -10, 2, 3, -4, -5, (i % 3 - 1) * 15]
+            items.push({number: i + 1, offsets: a.map(function(v, j) { return axes.indexOf(j) >= 0 ? v : 0 })})
+        }
+        return {count: 20, error: "", points: items, axes: axes, revision: "plan" + axesMode}
     }
-    function captureConfiguredPoints(saveOriginal) {
+    function captureConfiguredPoints(saveOriginal, revision) {
+        submittedRevision = revision
+        if (revision !== "plan" + axesMode) {
+            configuredPreviewChanged(configuredPointSummary())
+            return
+        }
         configuredPointCalls++
         configuredSaveOriginal = saveOriginal
         collectionBusy = true
@@ -728,18 +740,50 @@ SharedCollectionState {
         controller->setProperty("undistortionEnabled", false);
         click(item("configuredModeButton"));
         if (argc > 7) require(screenshot(argv[7]), "configured screenshot failed");
-        require(text("configuredPointSummary") == "12 个点位" && !item("ninePointPlan")->isVisible() &&
+        require(text("configuredPointSummary") == "20 个点位" && !item("ninePointPlan")->isVisible() &&
                 !item("saveConfiguredRaw")->isEnabled() && !item("saveConfiguredRaw")->property("checked").toBool(),
                 "configured mode did not show the point count and default RAW state");
         QTest::keyClick(window, Qt::Key_Space);
         require(controller->property("configuredPointCalls").toInt() == 0, "capture shortcut started configured motion");
         controller->setProperty("undistortionEnabled", true);
-        QTest::qWait(10);
+        controller->setProperty("axesMode", 1);
+        QTest::qWait(20);
+        click(item("configuredCaptureButton"));
+        require(controller->property("configuredPointCalls").toInt() == 0 &&
+                controller->property("submittedRevision") == "plan0" && item("configuredChangedNotice")->isVisible() &&
+                text("configuredHeader0") == "X mm" && text("configuredHeader1") == "Ry °" &&
+                text("configuredHeader2") == "Rz °", "changed configuration was run or axes were not refreshed");
+        if (argc > 8) require(screenshot(argv[8]), "table screenshot failed");
+        controller->setProperty("axesMode", 2);
+        click(item("reloadConfiguredPoints"));
+        require(!item("configuredChangedNotice")->isVisible() && item("configuredGrid")->property("count").toInt() == 20,
+                "reloaded point preview was truncated or stale");
+        if (argc > 9) require(screenshot(argv[9]), "six-axis screenshot failed");
+        const auto normalSize = window->size();
+        window->resize(760,600);
+        QTest::qWait(100);
+        require(item("configuredGrid")->height() >= 52 &&
+                bounds(item("mainControls")).contains(bounds(item("configuredGrid"))) &&
+                bounds(item("configuredGrid")).bottom() <= bounds(item("saveConfiguredRaw")).top(),
+                "compact point preview clipped or covered capture controls");
         click(item("configuredCaptureButton"));
         require(controller->property("configuredPointCalls").toInt() == 1 &&
                 !controller->property("configuredSaveOriginal").toBool() && !item("saveConfiguredRaw")->isEnabled(),
                 "unchecked RAW setting did not reach the configured capture or was editable during motion");
+        controller->setProperty("ninePointProgress", "第 20/20 点 · p21 · 正在采集及保存");
+        require(QTest::qWaitFor([&] {
+            auto* last = findVisual(window->contentItem(), "configuredPoint19");
+            return last && last->property("active").toBool() &&
+                   bounds(item("configuredGrid")).adjusted(-1,-1,1,1).contains(bounds(last));
+        }, 1000), "configured preview failed to follow the current point past the first screen");
+        if (argc > 10) require(screenshot(argv[10]), "current point screenshot failed");
+        controller->setProperty("ninePointProgress", "已保存 20/20 · 返回基准位");
+        QTest::qWait(20);
+        require(!item("configuredPoint19")->property("active").toBool(), "return phase left a point active");
         click(item("stopButton"));
+        controller->setProperty("ninePointProgress", "");
+        window->resize(normalSize);
+        QTest::qWait(100);
         click(item("saveConfiguredRaw"));
         click(item("configuredCaptureButton"));
         require(controller->property("configuredPointCalls").toInt() == 2 &&

@@ -534,7 +534,7 @@ struct CollectionControllerTestAccess {
         controller.m_robotHandle = 42;
         controller.m_robotConnected = true;
         controller.m_robotSpeedMmS = 50;
-        controller.captureConfiguredPoints(true);
+        controller.captureConfiguredPoints(true, controller.configuredPointSummary()["revision"].toString());
         waitFor([&] { return !controller.collectionBusy(); }, 20000);
         require(!controller.motionFault() && controller.savedGroupCount() == 3 &&
                 controller.savedImageCount() == 6 &&
@@ -564,22 +564,49 @@ struct CollectionControllerTestAccess {
         require(controller.configuredPointSummary()["error"].toString().contains("move_tcp_points.json"),
                 "missing point file did not report its name");
         write(R"({"p1":{"x":1,"y":0,"z":0,"rx":0,"ry":0}})");
-        controller.captureConfiguredPoints(false);
-        require(!controller.collectionBusy() && robot.lines == 0 && controller.statusMessage().contains("p1 缺少有效的 rz"),
+        QVariantMap refreshed;
+        QObject::connect(&controller, &CollectionController::configuredPreviewChanged,
+                         [&](const QVariantMap& plan) { refreshed = plan; });
+        controller.captureConfiguredPoints(false, "old");
+        require(!refreshed["error"].toString().isEmpty() && !controller.collectionBusy() && robot.lines == 0 && controller.statusMessage().contains("p1 缺少有效的 rz"),
                 "malformed point allowed motion or lost the field diagnostic");
         write(R"({"p1":{"x":3,"y":0,"z":0,"rx":20,"ry":20,"rz":0}})");
-        controller.captureConfiguredPoints(false);
+        controller.captureConfiguredPoints(false, controller.configuredPointSummary()["revision"].toString());
         waitFor([&] { return !controller.collectionBusy(); });
         require(robot.lines == 0 && controller.statusMessage().contains("p1：组合旋转"),
                 "out-of-range rotation reached dispatch or lost the point diagnostic");
+        QByteArray many = "{";
+        for (int i = 1; i <= 12; ++i) {
+            if (i != 1) many += ',';
+            many += QString(R"("p%1":{"x":0,"y":0,"z":%2,"rx":0,"ry":0,"rz":1})")
+                .arg(i).arg(i == 12 ? 0.125 : 0).toUtf8();
+        }
+        write(many + '}');
+        const auto full = controller.configuredPointSummary();
+        require(full["points"].toList().size() == 12 && full["axes"].toList() == QVariantList{2,5} &&
+                full["points"].toList().last().toMap()["offsets"].toList().at(2).toDouble() == 0.125,
+                "late nonzero axis was hidden from the preview");
         write(R"({"p1":{"x":30,"y":0,"z":0,"rx":0,"ry":0,"rz":0}})");
-        require(controller.configuredPointSummary()["count"].toInt() == 1, "configuration count incorrect");
+        const auto first = controller.configuredPointSummary();
+        require(first["count"].toInt() == 1 && first["axes"].toList() == QVariantList{0},
+                "configuration count or active axes incorrect");
+        write(R"({"p1":{"x":31,"y":0,"z":0,"rx":0,"ry":0,"rz":0}})");
+        controller.captureConfiguredPoints(false, first["revision"].toString());
+        require(!controller.collectionBusy() && robot.lines == 0 &&
+                refreshed["points"].toList().first().toMap()["offsets"].toList().first() == 31 &&
+                controller.statusMessage().contains("未下发运动"), "same-size edit did not block motion and refresh");
         write(R"({"p10":{"x":-4,"y":6,"z":-2,"rx":0,"ry":0,"rz":8},
                   "p2":{"x":3,"y":-4,"z":5,"rx":2,"ry":-3,"rz":4}})");
         const auto baseline = robot.pose;
         const auto camera = std::static_pointer_cast<Camera>(controller.m_camera);
         camera->blockCapture = true;
-        controller.captureConfiguredPoints(false);
+        controller.captureConfiguredPoints(false, refreshed["revision"].toString());
+        const auto rows = refreshed["points"].toList();
+        require(!controller.collectionBusy() && robot.lines == 0 && rows.size() == 2 &&
+                rows[0].toMap()["number"].toInt() == 2 && rows[1].toMap()["number"].toInt() == 10 &&
+                rows[0].toMap()["offsets"].toList() == QVariantList{3,-4,5,2,-3,4} &&
+                refreshed["axes"].toList() == QVariantList{0,1,2,3,4,5}, "changed six-axis plan was not previewed in motion order");
+        controller.captureConfiguredPoints(false, refreshed["revision"].toString());
         write(R"({"p99":{"x":1,"y":0,"z":0,"rx":0,"ry":0,"rz":0}})");
         waitFor([&] { return camera->captureEntered || !controller.collectionBusy(); });
         const bool startedAtP2 = camera->captureEntered && robot.lines == 1 &&

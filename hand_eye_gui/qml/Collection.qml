@@ -18,7 +18,6 @@ ApplicationWindow {
     readonly property bool configuredPointMode: captureMode === "configured"
     readonly property bool dualMode: controller.dualCameraMode
     readonly property int activeCam: dualMode ? controller.activePreviewCamera : 1
-    property var configuredPoints: ({count: 0, error: ""})
     property bool gridAnglesValid: false
     property bool poseEditorOpen: false
     readonly property bool busy: controller.collectionBusy || controller.manualMoveActive || controller.jogActive || controller.motionFault
@@ -322,7 +321,7 @@ ApplicationWindow {
                                         Layout.fillWidth: true; enabled: !root.interactionLocked
                                         onClicked: {
                                             root.captureMode = "configured"
-                                            root.configuredPoints = root.controller.configuredPointSummary()
+                                            configuredPreview.refresh()
                                         }
                                     }
                                 }
@@ -501,47 +500,13 @@ ApplicationWindow {
                                 }
                             }
 
-                            ColumnLayout {
-                                visible: root.configuredPointMode; Layout.fillWidth: true; spacing: root.shortDeck ? 4 : 10
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    HmiText { text: "move_tcp_points.json"; font.family: Theme.mono; font.pixelSize: 12; color: Theme.ink; Layout.fillWidth: true }
-                                    CollectButton {
-                                        objectName: "reloadConfiguredPoints"; text: "↻"; quiet: true; small: true
-                                        leftPadding: 5; implicitHeight: 26; font.pixelSize: 18; enabled: !root.interactionLocked
-                                        ToolTip.visible: hovered; ToolTip.text: "重新读取点位"
-                                        onClicked: root.configuredPoints = root.controller.configuredPointSummary()
-                                    }
-                                }
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    HmiText { visible: !root.configuredPoints.error; text: "Rz 偏移"; font.pixelSize: 12 }
-                                    HmiText {
-                                        objectName: "configuredPointSummary"; Layout.fillWidth: true
-                                        text: root.configuredPoints.error || root.configuredPoints.count + " 个点位"
-                                        font.pixelSize: Theme.meta; color: root.configuredPoints.error ? Theme.warningText : Theme.ink2
-                                        horizontalAlignment: root.configuredPoints.error ? Text.AlignLeft : Text.AlignRight
-                                        maximumLineCount: 3; elide: Text.ElideRight
-                                    }
-                                }
-                                GridLayout {
-                                    Layout.fillWidth: true; columns: 4; rowSpacing: 6; columnSpacing: 6
-                                    Repeater {
-                                        model: root.configuredPoints.points || []
-                                        Rectangle {
-                                            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.preferredHeight: root.shortDeck ? 40 : 52
-                                            radius: 6; color: Theme.raised
-                                            Column {
-                                                anchors.centerIn: parent
-                                                HmiText { anchors.horizontalCenter: parent.horizontalCenter; text: "P" + modelData.number; font.family: Theme.mono; font.pixelSize: 11; color: Theme.ink3 }
-                                                HmiText { anchors.horizontalCenter: parent.horizontalCenter; text: (modelData.rz > 0 ? "+" : "") + modelData.rz + "°"; font.family: Theme.mono; font.pixelSize: 13; color: Theme.ink; width: parent.parent.width - 3; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; wrapMode: Text.NoWrap }
-                                            }
-                                        }
-                                    }
-                                }
-                                HmiText { visible: root.configuredPoints.count > 8; text: "仅预览前 8 个点，执行全部点位"; font.pixelSize: 11 }
+                            ConfiguredPointPreview {
+                                id: configuredPreview; visible: root.configuredPointMode
+                                Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 0; Layout.minimumWidth: 0
+                                controller: root.controller; locked: root.interactionLocked; compact: root.shortDeck
+                                activeIndex: visible && root.busy && root.progressTotal === plan.count ? root.activeStep - 1 : -1
                             }
-                            Item { Layout.fillHeight: true; Layout.minimumHeight: 0; Layout.preferredHeight: 1 }
+                            Item { visible: !root.configuredPointMode; Layout.fillHeight: true; Layout.minimumHeight: 0; Layout.preferredHeight: 1 }
                             CheckBox {
                                 id: saveConfiguredRaw; visible: root.configuredPointMode; objectName: "saveConfiguredRaw"
                                 Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredHeight: root.compact ? 26 : 30
@@ -569,16 +534,17 @@ ApplicationWindow {
                                 Layout.fillWidth: true; Layout.preferredHeight: root.compact ? 42 : 48
                                 text: root.busy ? (root.controller.motionFault ? "重试停止" : "停止采集")
                                       : root.ninePointMode ? (root.dualMode ? "开始双相机九点" : "开始九点采集")
+                                      : root.configuredPointMode && configuredPreview.changed ? "确认并开始采图"
                                       : root.configuredPointMode ? (root.dualMode ? "开始双相机按配置" : "开始按配置采图")
                                       : (root.dualMode ? "采集双相机图片" : "采集图片")
                                 glyph: root.busy ? "stop" : "camera"; primary: !root.busy; danger: root.busy; solidDanger: root.busy
                                 enabled: root.busy || root.ready && !teach.jogHeld &&
                                          (root.captureMode === "single" || root.controller.robotConnected &&
-                                          (!root.ninePointMode || root.gridOffsetValid && root.gridAnglesValid) && (!root.configuredPointMode || !root.configuredPoints.error))
+                                          (!root.ninePointMode || root.gridOffsetValid && root.gridAnglesValid) && (!root.configuredPointMode || configuredPreview.ready))
                                 onClicked: {
                                     if (root.busy) root.controller.cancelCollectionOperation()
                                     else if (root.ninePointMode) root.controller.captureNinePoints(Number(offsetX.text), Number(offsetY.text), root.ninePointAngles())
-                                    else if (root.configuredPointMode) root.controller.captureConfiguredPoints(saveConfiguredRaw.checked && (root.dualMode ? (root.controller.undistortionEnabled || root.controller.undistortion2Enabled) : root.controller.undistortionEnabled))
+                                    else if (root.configuredPointMode) configuredPreview.capture(saveConfiguredRaw.enabled && saveConfiguredRaw.checked)
                                     else root.takePhoto()
                                 }
                             }

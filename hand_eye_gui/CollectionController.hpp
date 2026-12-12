@@ -258,7 +258,7 @@ public slots:
     void capturePhoto();
     void captureNinePoints(double xMm, double yMm, const QVariantList& yawValues);
     Q_INVOKABLE QVariantMap configuredPointSummary() const;
-    Q_INVOKABLE void captureConfiguredPoints(bool saveOriginal);
+    Q_INVOKABLE void captureConfiguredPoints(bool saveOriginal, const QString& previewRevision);
     void cancelCollectionOperation();
 
 signals:
@@ -293,6 +293,7 @@ signals:
     void frameCleared();
     void collectionChanged();
     void settingsFinished(const QString& error);
+    void configuredPreviewChanged(const QVariantMap& summary);
     void coordinatesImported(const QString& coordinates, const QString& kind, const QString& tcpName, const QString& error);
     void tcpToolsChanged();
     void tcpPoseChanged();
@@ -314,7 +315,8 @@ private:
     bool persistNinePointPlan(double xMm, double yMm, const std::array<double, 9>& yaw, QString& error);
     enum class CaptureMode { Single, NinePoints, Configured };
     void startCapture(CaptureMode mode, double xMm = 0, double yMm = 0,
-                      const QVariantList& yawValues = {}, bool saveOriginal = false);
+                      const QVariantList& yawValues = {}, bool saveOriginal = false,
+                      const QString& previewRevision = {});
     void recordCapture(const QString& path, const QString& path2 = {});
     void confirmMotionStopped();
     void retryRobotStop();

@@ -7,6 +7,7 @@
 #include "RobotTcp.hpp"
 #include "ExposureList.hpp"
 #include "utils/collection_undistortion.hpp"
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -27,7 +28,7 @@ struct ConfiguredPoint {
     collection::FlangePose offset;
 };
 
-std::vector<ConfiguredPoint> readConfiguredOffsets(const std::string& paramPath) {
+std::vector<ConfiguredPoint> readConfiguredOffsets(const std::string& paramPath, QString& revision) {
     QFile file(QDir(QString::fromStdString(paramPath)).filePath("move_tcp_points.json"));
     if (!file.exists()) throw std::runtime_error("未找到 param/move_tcp_points.json");
     if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error("无法打开 move_tcp_points.json");
@@ -35,6 +36,8 @@ std::vector<ConfiguredPoint> readConfiguredOffsets(const std::string& paramPath)
     const auto bytes = file.read(maximumBytes + 1);
     if (file.error() != QFileDevice::NoError) throw std::runtime_error("无法读取 move_tcp_points.json");
     if (bytes.size() > maximumBytes) throw std::runtime_error("点位配置超过 64 KB");
+    // Fingerprint exactly the bytes used for parsing and this run's frozen targets.
+    revision = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
     QJsonParseError error;
     const auto document = QJsonDocument::fromJson(bytes, &error);
     if (error.error != QJsonParseError::NoError) {
@@ -77,6 +80,25 @@ std::vector<ConfiguredPoint> readConfiguredOffsets(const std::string& paramPath)
     std::sort(offsets.begin(), offsets.end(),
         [](const auto& a, const auto& b) { return a.number < b.number; });
     return offsets;
+}
+
+QVariantMap previewSummary(const std::vector<ConfiguredPoint>& points, const QString& revision) {
+    QVariantList rows;
+    std::array<bool, 6> used{};
+    for (const auto& point : points) {
+        QVariantList offsets;
+        for (size_t i = 0; i < used.size(); ++i) {
+            const auto value = point.offset[i];
+            used[i] |= value != 0;
+            offsets << value;
+        }
+        rows << QVariantMap{{"number", point.number}, {"offsets", offsets}};
+    }
+    QVariantList axes;
+    for (int i = 0; i < 6; ++i)
+        if (used[i]) axes << i;
+    return {{"count", rows.size()}, {"points", rows}, {"axes", axes},
+            {"revision", revision}, {"error", QString{}}};
 }
 
 collection::FlangePose configuredTarget(const collection::FlangePose& origin, const collection::FlangePose& offset) {
@@ -398,19 +420,15 @@ void CollectionController::captureNinePoints(double xMm, double yMm, const QVari
 }
 QVariantMap CollectionController::configuredPointSummary() const {
     try {
-        const auto points = readConfiguredOffsets(m_paramPath);
-        QVariantList preview;
-        for (const auto& point : points) {
-            if (preview.size() >= 8) break;
-            preview << QVariantMap{{"number", point.number}, {"rz", point.offset[5]}};
-        }
-        return {{"count", int(points.size())}, {"points", preview}, {"error", QString{}}};
+        QString revision;
+        const auto points = readConfiguredOffsets(m_paramPath, revision);
+        return previewSummary(points, revision);
     } catch (const std::exception& error) {
         return {{"count", 0}, {"error", QString::fromUtf8(error.what())}};
     }
 }
-void CollectionController::captureConfiguredPoints(bool saveOriginal) {
-    startCapture(CaptureMode::Configured, 0, 0, {}, saveOriginal);
+void CollectionController::captureConfiguredPoints(bool saveOriginal, const QString& previewRevision) {
+    startCapture(CaptureMode::Configured, 0, 0, {}, saveOriginal, previewRevision);
 }
 QVariantList CollectionController::ninePointDefaultYawOffsets() const {
     QVariantList result;
@@ -424,7 +442,8 @@ QVariantList CollectionController::ninePointYawOffsets() const {
 }
 
 void CollectionController::startCapture(CaptureMode mode, double xMm, double yMm,
-                                        const QVariantList& yawValues, bool saveOriginal) {
+                                        const QVariantList& yawValues, bool saveOriginal,
+                                        const QString& previewRevision) {
     if (m_collectionBusy) return;
     const bool dual = m_dualCameraMode;
     if (dual) {
@@ -457,8 +476,19 @@ void CollectionController::startCapture(CaptureMode mode, double xMm, double yMm
     }
     std::vector<ConfiguredPoint> offsets;
     if (configured) {
-        try { offsets = readConfiguredOffsets(m_paramPath); }
-        catch (const std::exception& error) { setStatus(QString::fromUtf8(error.what())); return; }
+        QString revision;
+        try { offsets = readConfiguredOffsets(m_paramPath, revision); }
+        catch (const std::exception& error) {
+            const auto message = QString::fromUtf8(error.what());
+            emit configuredPreviewChanged({{"count", 0}, {"error", message}});
+            setStatus(message);
+            return;
+        }
+        if (revision != previewRevision) {
+            emit configuredPreviewChanged(previewSummary(offsets, revision));
+            setStatus("点位文件已更新，未下发运动。请核对新点位后再次开始");
+            return;
+        }
     }
     collection::NinePointAngles yawOffsets{};
     double angleToleranceDeg = 0.2;
