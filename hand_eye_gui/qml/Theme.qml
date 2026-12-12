@@ -33,8 +33,8 @@ QtObject {
     readonly property color axisX: "#F87171"
     readonly property color axisY: "#34D399"
     readonly property var axisColors: ["#F87171", "#34D399", "#60A5FA", "#FB923C", "#A78BFA", "#22D3EE"]
-    readonly property string sans: "Noto Sans CJK SC"
-    readonly property string mono: "Noto Sans Mono CJK SC"
+    readonly property string sans: Qt.platform.os === "windows" ? "Microsoft YaHei UI" : "Noto Sans CJK SC"
+    readonly property string mono: Qt.platform.os === "windows" ? "Consolas" : "Noto Sans Mono CJK SC"
     readonly property int micro: 11
     readonly property int meta: 12
     readonly property int body: 14

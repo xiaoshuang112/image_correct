@@ -518,17 +518,22 @@ SharedCollectionState {
         require(controller->property("jogCalls").toInt() == 1 && controller->property("jogHeartbeats").toInt() > 0, "hold did not acquire and renew motion lease");
         release(jog);
         require(!controller->property("jogActive").toBool() && controller->property("jogStops").toInt() == 1, "release did not stop jog");
-        press(jog); QTest::qWait(280); QTest::mouseMove(window, QPoint(1,1)); QTest::qWait(30); release(jog);
+        auto startHold = [&] {
+            press(jog);
+            require(QTest::qWaitFor([&] { return controller->property("jogActive").toBool(); }, 1000),
+                    "long press failed to start jog before cancellation");
+        };
+        startHold(); QTest::mouseMove(window, QPoint(1,1)); QTest::qWait(30); release(jog);
         require(!controller->property("jogActive").toBool() && controller->property("jogStops").toInt() == 2, "pointer leave did not stop jog");
-        press(jog); QTest::qWait(280); window->hide(); QTest::qWait(30);
+        startHold(); window->hide(); QTest::qWait(30);
         require(!controller->property("jogActive").toBool(), "hidden window did not stop jog");
         window->show(); window->requestActivate(); require(QTest::qWaitForWindowActive(window), "window did not reactivate"); release(jog);
-        press(jog); QTest::qWait(280);
+        startHold();
         QQuickWindow otherWindow; otherWindow.show(); otherWindow.requestActivate();
         require(QTest::qWaitForWindowActive(&otherWindow), "cannot test window blur"); QTest::qWait(30);
         require(!controller->property("jogActive").toBool(), "window blur did not stop jog");
         otherWindow.hide(); window->requestActivate(); require(QTest::qWaitForWindowActive(window), "main window did not reactivate after blur"); release(jog);
-        press(jog); QTest::qWait(280);
+        startHold();
         require(QMetaObject::invokeMethod(item("jogSurface0Plus"), "canceled"), "cannot cancel pointer gesture"); QTest::qWait(20);
         require(!controller->property("jogActive").toBool(), "canceled pointer gesture did not stop jog"); release(jog);
         press(jog); QTest::qWait(100); window->setProperty("page", "settings"); QTest::qWait(220); release(jog);
@@ -902,9 +907,9 @@ SharedCollectionState {
             auto* actualPose = item("actualPoseWhileEditing");
             // Showing the draft summary can require another Qt Quick polish pass.
             require(QTest::qWaitFor([&] {
-                return actualPose->isVisible() && viewport.contains(bounds(actualPose));
-            }, 1000), "actual pose during drafting is clipped");
-            require(bounds(item("tcpTeachCard")).adjusted(-1,-1,1,1).contains(bounds(item("actualPoseWhileEditing"))), "draft actual pose not kept inline inside teaching card");
+                return actualPose->isVisible() && viewport.contains(bounds(actualPose)) &&
+                       bounds(teach).adjusted(-1,-1,1,1).contains(bounds(actualPose));
+            }, 1000), "draft actual pose clipped or outside teaching card");
             require(!bounds(item("actualPoseWhileEditing")).intersects(bounds(item("manualMoveButton"))), "draft actual pose overlaps move button");
             require(viewport.contains(bounds(item("previewButton"))), "draft pushed preview button outside viewport");
             if (argc > 6 && size == QSize(760,600)) require(screenshot(argv[6]), "draft screenshot failed");

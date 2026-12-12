@@ -280,7 +280,7 @@ CollectCard {
             Column {
                 Layout.preferredWidth: card.headingWidth
                 HmiText { text: card.flange ? "法兰" : "TCP"; color: card.targetDraft ? Theme.warningText : Theme.ink; font.weight: Font.DemiBold }
-                HmiText { text: card.targetDraft ? "目标" : "BASE"; font.family: Theme.mono; font.pixelSize: Theme.micro }
+                HmiText { text: card.targetDraft ? "目标" : "BASE"; font.pixelSize: Theme.micro }
             }
             Repeater {
                 model: ["X", "Y", "Z", "Rx", "Ry", "Rz"]
@@ -301,7 +301,7 @@ CollectCard {
                             text: card.importedKind ? card.format(card.draftTexts[axisCard.axis])
                                   : card.targetDraft ? (card.draftTexts[axisCard.axis] || "") : card.poseReady ? card.format(card.actualValues[axisCard.axis]) : "—"
                             horizontalAlignment: TextInput.AlignHCenter
-                            font.pixelSize: width < 62 ? 11 : width < 75 ? 13 : 14
+                            font.family: Theme.mono; font.pixelSize: width < 62 ? 11 : width < 75 ? 13 : 14
                             padding: 1; leftPadding: 1; rightPadding: 1
                             enabled: !card.locked && !card.jogHeld && (card.poseReady || card.targetDraft)
                             readOnly: !!card.importedKind || card.jointTargetPending
@@ -407,7 +407,7 @@ CollectCard {
                         objectName: "jointTargetAxis" + index; visible: card.jointTargetPending
                         anchors.horizontalCenter: parent.horizontalCenter
                         text: card.jointTargetPending ? "目标 " + card.format(card.jointTargetValues[index]) : ""
-                        font.family: Theme.mono; font.pixelSize: 11; color: Theme.warningText
+                        font.pixelSize: 11; color: Theme.warningText
                     }
                 }
             }
@@ -421,7 +421,7 @@ CollectCard {
                     onClicked: card.saveJointAnglesRequested()
                 }
                 CollectButton {
-                    objectName: "moveJointAnglesButton"; text: "移动到目标关节角"; small: true; primary: enabled
+                    objectName: "moveJointAnglesButton"; text: card.compact && !card.jointTargetPending ? "移动到关节角" : "移动到目标关节角"; small: true; primary: enabled
                     Layout.fillWidth: true; leftPadding: 2; font.pixelSize: card.compact ? 11 : 12
                     enabled: card.canMoveJoints
                     focusPolicy: Qt.NoFocus
@@ -454,7 +454,7 @@ CollectCard {
                 objectName: "actualPoseWhileEditing"; visible: card.targetDraft
                 text: "当前 TCP (" + (card.controller.orientationMode === "euler" ? "ZYX" : "轴角") + ") " +
                       (card.poseReady ? card.actualValues.map(card.format).join(", ") : "等待位姿")
-                font.pixelSize: 11; font.family: Theme.mono; color: Theme.ink2
+                font.pixelSize: 11; color: Theme.ink2
                 elide: Text.ElideRight; wrapMode: Text.NoWrap
             }
         }
