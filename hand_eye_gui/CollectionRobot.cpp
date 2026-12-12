@@ -134,6 +134,7 @@ void CollectionController::disconnectRobot() {
                     controller->m_robotSession.reset();
                     controller->m_robotHandle = 0;
                     controller->m_robotConnected = false;
+                    controller->m_importedPose = {};
                     controller->m_tcpNames.clear();
                     controller->m_selectedTcp.clear();
                     controller->invalidateTcpPose("机器人未连接");

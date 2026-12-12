@@ -131,13 +131,41 @@ void CollectionController::moveTcpToDisplay(const QString& text, const QString& 
     } catch (const std::exception& error) { setStatus(QString::fromUtf8(error.what())); }
 }
 
+void CollectionController::moveImportedPose(const QString& kind) {
+    if (m_collectionBusy) return;
+    const auto record = m_importedPose;
+    if ((kind != "tcp" && kind != "flange") || (record.kind != kind && record.kind != "unmarked")) {
+        setStatus("目标类型已变化，请重新导入坐标"); return;
+    }
+    const bool flange = kind == "flange";
+    if (!flange && (!tcpPoseFresh() || (record.kind == "tcp" && record.tcpName != m_selectedTcp))) {
+        setStatus("TCP 工具已变化或位姿已过期，请重新确认"); return;
+    }
+    try {
+        // Use the original axis-angle values even if the UI is displaying Euler angles.
+        const auto target = collection::parseTcpTarget(record.coordinates);
+        const double speed = m_teachSpeeds.linearMmS;
+        startManualMotion([this, record, flange, target, speed](RobotHandle handle, const QString& tool,
+                                                                collection::MotionTick tick) {
+            const auto validate = [&](const collection::TcpPose& current) {
+                if (record.kind == "tcp" && (record.tcpName != current.name || record.offset != current.offset))
+                    throw std::runtime_error("TCP 工具或偏移与文件不一致，请重新确认");
+            };
+            collection::moveSelectedTcpLinear(handle, tool, target, m_cancelRequested, {1200, 180000},
+                tick, speed, {}, validate, flange ? collection::LinearFrame::Flange : collection::LinearFrame::Tcp);
+        }, flange ? "正在检查并移动至目标法兰" : "正在检查并移动至目标 TCP",
+           flange ? ManualTarget::Flange : ManualTarget::Tcp);
+        if (m_manualMoveActive) m_importedPose = {};
+    } catch (const std::exception& error) { setStatus(QString::fromUtf8(error.what())); }
+}
+
 void CollectionController::moveToJointAngles(const QString& text) {
     if (m_collectionBusy) return;
     try {
         const auto target = collection::parseJointTarget(text);
         startManualMotion([this, target](RobotHandle handle, const QString&, collection::MotionTick tick) {
             collection::moveJointAngles(handle, target, m_cancelRequested, {1200, 180000}, tick);
-        }, "正在检查并移动至目标关节角", false);
+        }, "正在检查并移动至目标关节角", ManualTarget::Joint);
     } catch (const std::exception& error) { setStatus(QString::fromUtf8(error.what())); }
 }
 
@@ -182,7 +210,8 @@ void CollectionController::stopTcpJog(qulonglong token) {
 
 void CollectionController::startManualMotion(
     std::function<void(RobotHandle, const QString&, collection::MotionTick)> motion, const QString& description,
-    bool requiresTcp) {
+    ManualTarget type) {
+    const bool requiresTcp = type == ManualTarget::Tcp;
     if (m_collectionBusy) return;
     const auto session = robotSession();
     if (!session) { setStatus("请先连接机器人再移动"); return; }
@@ -190,7 +219,7 @@ void CollectionController::startManualMotion(
         setStatus("请选择有效的 TCP 工具"); return;
     }
     const auto tool = requiresTcp ? m_selectedTcp : QString{};
-    const QString subject = requiresTcp ? "TCP " : "关节";
+    const QString subject = requiresTcp ? "TCP " : type == ManualTarget::Flange ? "法兰" : "关节";
     const bool jog = jogActive();
     beginCollectionOperation();
     const auto sample = tcpSamplingCallback(session);

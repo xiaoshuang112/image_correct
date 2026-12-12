@@ -22,6 +22,7 @@
 #include <future>
 
 #include "cameras/AICamera.hpp"
+#include "CollectionPoseRecord.hpp"
 #include "RobotMotionLimits.hpp"
 #include "ImageSaveFormat.hpp"
 #include "TeachMotion.hpp"
@@ -166,10 +167,9 @@ public:
     Q_INVOKABLE void openCollectionFolder();
     Q_INVOKABLE void openDiagnosticFolder();
     Q_INVOKABLE void applySettings(const QVariantMap& values);
-    Q_INVOKABLE void chooseTcpCoordinateFile();
-    Q_INVOKABLE void chooseJointAngleFile();
-    Q_INVOKABLE void importJointAngles(const QUrl& url);
-    void importTcpCoordinates(const QUrl& url);
+    Q_INVOKABLE void chooseCoordinateFile();
+    void importCoordinates(const QUrl& url);
+    Q_INVOKABLE void moveImportedPose(const QString& kind);
     Q_INVOKABLE QVariantMap parseTcpTarget(const QString& text) const;
     QVariantList tcpPoseValues() const { return m_tcpPoseValues; }
     bool tcpPoseValid() const { return m_tcpPoseValid; }
@@ -293,8 +293,7 @@ signals:
     void frameCleared();
     void collectionChanged();
     void settingsFinished(const QString& error);
-    void coordinatesImported(const QString& coordinates, const QString& tcpName, const QString& error);
-    void jointAnglesImported(const QString& coordinates, const QString& error);
+    void coordinatesImported(const QString& coordinates, const QString& kind, const QString& tcpName, const QString& error);
     void tcpToolsChanged();
     void tcpPoseChanged();
     void jointAnglesChanged();
@@ -307,8 +306,6 @@ private:
     friend struct CollectionSettingsTestAccess;
     void initializeCollection();
     void saveStandalonePoint(const QString& name, bool joint);
-    void chooseCoordinateFile(bool joint);
-    void importCoordinates(const QUrl& url, bool joint);
     void loadCollectionUndistortion();
     void beginCollectionOperation(bool holdPreview = true);
     void suspendPreviewForExposure();
@@ -330,8 +327,9 @@ private:
     void scheduleTeachPreferences();
     void flushTeachPreferences();
     void finishTeachPreferences();
+    enum class ManualTarget { Tcp, Flange, Joint };
     void startManualMotion(std::function<void(RobotHandle, const QString&, collection::MotionTick)> motion,
-        const QString& description, bool requiresTcp = true);
+        const QString& description, ManualTarget type = ManualTarget::Tcp);
     CameraConfig currentCameraConfig() const;
     CameraConfig currentCamera2Config() const;
     bool camera2IdentityConfigured() const;
@@ -499,6 +497,7 @@ private:
     bool m_collectionBusy = false;
     bool m_settingsSaving = false;
     bool m_coordinatesImporting = false;
+    collection::CoordinateRecord m_importedPose;
     QPointer<QObject> m_coordinateDialog;
     bool m_motionFault = false;
     bool m_stopRetrying = false;

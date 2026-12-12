@@ -299,20 +299,12 @@ void CollectionController::openDiagnosticFolder() {
         setStatus("无法打开诊断日志目录：" + directory);
 }
 
-void CollectionController::chooseTcpCoordinateFile() {
-    chooseCoordinateFile(false);
-}
-
-void CollectionController::chooseJointAngleFile() {
-    chooseCoordinateFile(true);
-}
-
-void CollectionController::chooseCoordinateFile(bool joint) {
+void CollectionController::chooseCoordinateFile() {
     if (m_collectionBusy) return;
     if (auto* current = qobject_cast<QFileDialog*>(m_coordinateDialog.data())) {
         current->raise(); current->activateWindow(); return;
     }
-    auto* dialog = new QFileDialog(nullptr, joint ? "导入关节角 JSON" : "导入坐标 JSON",
+    auto* dialog = new QFileDialog(nullptr, "导入坐标 JSON",
                                   m_outputDirectory, "JSON 文件 (*.json)");
     m_coordinateDialog = dialog;
     dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -321,53 +313,57 @@ void CollectionController::chooseCoordinateFile(bool joint) {
     auto* parentWindow = QGuiApplication::focusWindow();
     dialog->winId();
     if (parentWindow) dialog->windowHandle()->setTransientParent(parentWindow);
-    connect(dialog, &QFileDialog::fileSelected, this, [this, joint](const QString& path) {
-        importCoordinates(QUrl::fromLocalFile(path), joint);
+    connect(dialog, &QFileDialog::fileSelected, this, [this](const QString& path) {
+        importCoordinates(QUrl::fromLocalFile(path));
     });
     dialog->open(); // Nonblocking: no nested dialog event loop.
 }
 
-void CollectionController::importTcpCoordinates(const QUrl& url) {
-    importCoordinates(url, false);
-}
-
-void CollectionController::importJointAngles(const QUrl& url) {
-    importCoordinates(url, true);
-}
-
-void CollectionController::importCoordinates(const QUrl& url, bool joint) {
+void CollectionController::importCoordinates(const QUrl& url) {
     if (m_coordinatesImporting) return;
-    const QString label = joint ? "关节角" : "坐标";
-    const auto notify = [this, joint](const QString& coordinates, const QString& tool, const QString& error) {
-        if (joint) emit jointAnglesImported(coordinates, error);
-        else emit coordinatesImported(coordinates, tool, error);
-    };
+    m_importedPose = {};
     if (m_collectionBusy || !url.isLocalFile()) {
-        notify({}, {}, m_collectionBusy ? "操作进行中，无法导入" + label : "请选择本地 JSON 文件");
+        emit coordinatesImported({}, {}, {}, m_collectionBusy ? "操作进行中，无法导入坐标" : "请选择本地 JSON 文件");
         return;
     }
     m_coordinatesImporting = true;
-    beginCollectionOperation();
-    setStatus("正在导入" + label + "…");
+    beginCollectionOperation(false);
+    setStatus("正在导入坐标…");
+    const auto session = robotSession();
     try {
-        m_collectionThread = std::thread([this, path = url.toLocalFile(), joint, label, notify] {
-            QString coordinates, tool, error;
+        m_collectionThread = std::thread([this, path = url.toLocalFile(), session, tools = m_tcpNames] {
+            collection::CoordinateRecord record;
+            QString error;
             try {
-                error = joint ? collection::loadJointAngles(path, coordinates)
-                              : collection::loadPoseCoordinates(path, coordinates, tool);
-            }
-            catch (const std::exception& failure) { error = "读取" + label + "失败：" + QString::fromUtf8(failure.what()); }
-            catch (...) { error = "读取" + label + "发生未知异常"; }
-            QMetaObject::invokeMethod(this, [this, coordinates, tool, error, label, notify] {
+                error = collection::loadCoordinateRecord(path, record);
+                if (error.isEmpty() && record.kind == "tcp") {
+                    if (!session || !tools.contains(record.tcpName)) {
+                        error = "未找到 TCP 工具 " + record.tcpName + "，请连接机器人并刷新工具列表";
+                    } else {
+                        auto lock = session->acquire(m_cancelRequested);
+                        if (!lock.owns_lock()) error = "导入已取消";
+                        else if (collection::readTcpPose(session->handle, record.tcpName).offset != record.offset)
+                            error = "TCP 工具偏移与文件不一致，已拒绝导入";
+                    }
+                }
+            } catch (const std::exception& failure) { error = QString::fromUtf8(failure.what()); }
+            catch (...) { error = "读取坐标发生未知异常"; }
+            QMetaObject::invokeMethod(this, [this, record, error]() mutable {
                 m_coordinatesImporting = false;
-                finishCollectionOperation(error.isEmpty() ? label + "已导入，请确认目标后手动执行移动" : error);
-                notify(coordinates, tool, error);
+                if (m_cancelRequested) error = "导入已取消";
+                if (!error.isEmpty()) record = {};
+                finishCollectionOperation(error.isEmpty() ? "坐标已导入，请确认目标后手动执行移动" : error);
+                if (record.kind == "tcp") setSelectedTcp(record.tcpName);
+                m_importedPose = record;
+                APP_LOG_EVENT_INFO("collection", "coordinate_import", error.isEmpty() ? "ready" : "rejected",
+                    {{"kind", record.kind}, {"tool", record.tcpName}, {"reason", error}});
+                emit coordinatesImported(record.coordinates, record.kind, record.tcpName, error);
             }, Qt::QueuedConnection);
         });
     } catch (const std::exception& failure) {
         m_coordinatesImporting = false;
-        const QString error = "无法启动" + label + "导入：" + QString::fromUtf8(failure.what());
+        const QString error = "无法启动坐标导入：" + QString::fromUtf8(failure.what());
         finishCollectionOperation(error);
-        notify({}, {}, error);
+        emit coordinatesImported({}, {}, {}, error);
     }
 }

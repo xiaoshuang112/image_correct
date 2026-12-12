@@ -6,6 +6,7 @@
 namespace collection {
 
 // Validates an already-read snapshot without performing additional SDK reads.
+enum class LinearFrame { Tcp, Flange };
 using TcpPoseCheck = std::function<void(const TcpPose&)>;
 
 // Pure rigid-transform conversion used only for flange IK preflight. The motion
@@ -21,7 +22,8 @@ FlangePose tcpTargetToFlange(const FlangePose& target, const FlangePose& toolOff
 // receives each existing preflight, final-refresh and arrival snapshot.
 void moveSelectedTcpLinear(RobotHandle handle, const QString& name, const FlangePose& target,
     const std::atomic<bool>& cancelled, LineMotionWait wait = {1200, 180000}, MotionTick tick = {},
-    double speedMmS = defaultRobotSpeedMmS, MotionTick controlCheck = {}, TcpPoseCheck poseCheck = {});
+    double speedMmS = defaultRobotSpeedMmS, MotionTick controlCheck = {}, TcpPoseCheck poseCheck = {},
+    LinearFrame frame = LinearFrame::Tcp);
 
 // Absolute axis-space move in J1…J6 degrees. The owner must confirm the robot
 // has stopped before unlocking operations, including when this function throws.

@@ -110,19 +110,27 @@ bool jointAnglesAtTarget(const FlangePose& actual, const FlangePose& target, dou
         if (std::abs(actual[axis] - target[axis]) > toleranceDeg) return false;
     return true;
 }
+TcpPose readLinearPose(RobotHandle handle, const QString& name, LinearFrame frame) {
+    if (frame == LinearFrame::Tcp) return readTcpPose(handle, name);
+    TcpPose flange{};
+    flange.pose.fill(std::numeric_limits<double>::quiet_NaN());
+    check(cr_get_AssignTCP_Pose(handle, flange.offset.data(), flange.pose.data()), "读取法兰位姿失败");
+    finite(flange.pose);
+    return flange;
+}
 struct TcpTargetCheck {
     TcpPose selected;
     FlangePose reference;
 };
 TcpTargetCheck preflight(RobotHandle handle, const QString& name, const FlangePose& target,
-    const ControlCheck& control, const TcpPoseCheck& poseCheck = {}) {
+    const ControlCheck& control, const TcpPoseCheck& poseCheck, LinearFrame frame) {
     control("preflight");
     finite(target);
     stationary(handle, control);
-    TcpTargetCheck result{readTcpPose(handle, name), {}};
+    TcpTargetCheck result{readLinearPose(handle, name, frame), {}};
     control("preflight_pose");
     if (poseCheck) poseCheck(result.selected);
-    auto flangeTarget = tcpTargetToFlange(target, result.selected.offset);
+    auto flangeTarget = frame == LinearFrame::Flange ? target : tcpTargetToFlange(target, result.selected.offset);
     FlangePose targetJoints{};
     targetJoints.fill(std::numeric_limits<double>::quiet_NaN());
     result.reference = readJointAngles(handle);
@@ -137,7 +145,7 @@ TcpTargetCheck preflight(RobotHandle handle, const QString& name, const FlangePo
 }
 void waitSelected(RobotHandle handle, const QString& name, const FlangePose& offset,
     const FlangePose& target, LineMotionWait wait, const MotionTick& tick,
-    const ControlCheck& control, const TcpPoseCheck& poseCheck, ArrivalDiagnostics& diagnostics) {
+    const ControlCheck& control, const TcpPoseCheck& poseCheck, ArrivalDiagnostics& diagnostics, LinearFrame frame) {
     using Clock = std::chrono::steady_clock;
     auto stableSince = Clock::now();
     bool stable = false;
@@ -157,7 +165,7 @@ void waitSelected(RobotHandle handle, const QString& name, const FlangePose& off
         control("arrival_status");
         check(code, "读取机器人运动状态失败");
         const auto poseStarted = Clock::now();
-        const auto actual = readTcpPose(handle, name);
+        const auto actual = readLinearPose(handle, name, frame);
         // Save the returned sample before enforcing the deadline. It remains
         // diagnostic evidence only when control rejects a late response.
         diagnostics.current.pose = actual.pose;
@@ -200,7 +208,7 @@ FlangePose tcpTargetToFlange(const FlangePose& target, const FlangePose& toolOff
 
 void moveSelectedTcpLinear(RobotHandle handle, const QString& name, const FlangePose& target,
     const std::atomic<bool>& cancelled, LineMotionWait wait, MotionTick tick, double speedMmS,
-    MotionTick controlCheck, TcpPoseCheck poseCheck) {
+    MotionTick controlCheck, TcpPoseCheck poseCheck, LinearFrame frame) {
     using Clock = std::chrono::steady_clock;
     const auto started = Clock::now();
     cancellation(cancelled);
@@ -246,10 +254,10 @@ void moveSelectedTcpLinear(RobotHandle handle, const QString& name, const Flange
             throw std::runtime_error("TCP 移动超时，请检查机器人连接和状态");
         }
     };
-    const auto checked = preflight(handle, name, target, control, poseCheck);
+    const auto checked = preflight(handle, name, target, control, poseCheck, frame);
     stationary(handle, control);
     // Refresh immediately before motion; configuration changes invalidate the IK.
-    const auto fresh = readTcpPose(handle, name);
+    const auto fresh = readLinearPose(handle, name, frame);
     control("final_pose");
     if (fresh.offset != checked.selected.offset)
         throw std::runtime_error("所选 TCP 工具偏移已变化，请重新确认目标");
@@ -268,7 +276,7 @@ void moveSelectedTcpLinear(RobotHandle handle, const QString& name, const Flange
     command.motiontriggerMode = MovetriggerbyOnlyRpc;
     std::fill_n(command.speed, ROB_AXIS_NUM, speedMmS);
     std::fill_n(command.acc, ROB_AXIS_NUM, 20.0);
-    APP_LOG_EVENT_INFO("robot.motion", "manual_tcp_line", "start",
+    APP_LOG_EVENT_INFO("robot.motion", frame == LinearFrame::Flange ? "manual_flange_line" : "manual_tcp_line", "start",
         {{"tcp", name}, {"speed_mm_s", QString::number(speedMmS)}, {"acc_mm_s2", "20"},
          {"target", poseText(target)}, {"fresh", poseText(fresh.pose)},
          {"angle_tolerance_deg", QString::number(wait.angleToleranceDeg, 'g', 17)},
@@ -280,7 +288,7 @@ void moveSelectedTcpLinear(RobotHandle handle, const QString& name, const Flange
         const auto code = cr_move_line(handle, command, FALSE);
         control("dispatch_result");
         check(code, "TCP 直线运动指令失败");
-        waitSelected(handle, name, fresh.offset, target, wait, tick, control, poseCheck, diagnostics);
+        waitSelected(handle, name, fresh.offset, target, wait, tick, control, poseCheck, diagnostics, frame);
     } catch (const std::exception& error) {
         // cr_stop stops Lua programs; SDK-dispatched moves use motion control.
         const auto stop = cr_moveControl(handle, DecStop);

@@ -290,12 +290,10 @@ SharedCollectionState {
     property bool jointTelemetryFresh: true
     readonly property bool jointAnglesReady: robotConnected && jointTelemetryFresh
     property var jointAngleValues: [1.125, -2, 3, 4, 5, 6]
-    property int jointDialogCalls: 0
     property string savedJointPointName: ""
     property int jointMoveCalls: 0
     property string lastJointTarget: ""
-    signal jointAnglesImported(string coordinates, string error)
-    function chooseJointAngleFile() { jointDialogCalls++ }
+    function moveImportedPose(kind) { moveTcpToDisplay(kind, "axis") }
     function saveJointAngles(name) {
         savedJointPointName = name
         statusMessage = "关节角已保存：" + name + ".json"
@@ -309,8 +307,8 @@ SharedCollectionState {
     property bool settingsSaving: false
     property bool coordinatesImporting: false
     property int coordinateDialogCalls: 0
-    signal coordinatesImported(string coordinates, string tcpName, string error)
-    function chooseTcpCoordinateFile() { coordinateDialogCalls++ }
+    signal coordinatesImported(string coordinates, string kind, string tcpName, string error)
+    function chooseCoordinateFile() { coordinateDialogCalls++ }
     property int settingsDelay: 0
     property var pendingSettings
     property bool submittedCamera2Settings: false
@@ -354,7 +352,11 @@ SharedCollectionState {
         collectionBusy = true
         ninePointProgress = "第 1/9 点 · X− / Y+ · 正在采集及保存"
     }
-    function configuredPointSummary() { return {count: 12, error: ""} }
+    function configuredPointSummary() {
+        let items = []
+        for (let i = 1; i <= 8; ++i) items.push({number: i, rz: (i % 3 - 1) * 15})
+        return {count: 12, error: "", points: items}
+    }
     function captureConfiguredPoints(saveOriginal) {
         configuredPointCalls++
         configuredSaveOriginal = saveOriginal
@@ -390,7 +392,8 @@ SharedCollectionState {
             return result;
         };
         auto click = [&](QQuickItem* action) {
-            require(action->isVisible() && action->isEnabled(), "attempted to click unavailable control");
+            if (!action->isVisible() || !action->isEnabled())
+                throw std::runtime_error("unavailable UI control: " + action->objectName().toStdString());
             QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
                               action->mapToScene(QPointF(action->width()/2, action->height()/2)).toPoint());
             QTest::qWait(20);
@@ -656,20 +659,33 @@ SharedCollectionState {
         click(item("confirmPoseButton"));
         require(controller->property("savedJointPointName").toString() == "待机" &&
                 !window->property("poseEditorOpen").toBool(), "joint save did not use the entered point name");
-        click(item("importJointAnglesButton"));
-        require(controller->property("jointDialogCalls").toInt() == 1, "joint JSON chooser missing");
+        click(item("importCoordinatesButton"));
+        require(controller->property("coordinateDialogCalls").toInt() == 1, "joint JSON chooser missing");
+        const QString plainPose = "1,2,3,4,5,6";
+        require(QMetaObject::invokeMethod(controller.get(), "coordinatesImported",
+                    Q_ARG(QString, plainPose), Q_ARG(QString, QString("unmarked")),
+                    Q_ARG(QString, QString{}), Q_ARG(QString, QString{})), "cannot import unmarked pose");
+        QTest::qWait(50);
+        require(!item("manualMoveButton")->isEnabled(), "unmarked pose silently selected a reference frame");
+        click(item("chooseFlange"));
+        require(text("manualMoveButton") == "移动到目标法兰" && item("tcpAxis0")->property("readOnly").toBool()
+                && controller->property("manualMoveCalls").toInt() == 0, "flange import moved or allowed silent editing");
+        click(item("useCurrentPoseButton"));
         const QString preciseJoints = "7.123456789012345,-8,9,10,11,12";
-        require(QMetaObject::invokeMethod(controller.get(), "jointAnglesImported",
-                    Q_ARG(QString, preciseJoints), Q_ARG(QString, QString{})), "cannot import joint angles");
+        require(QMetaObject::invokeMethod(controller.get(), "coordinatesImported",
+                    Q_ARG(QString, preciseJoints), Q_ARG(QString, QString("joint")),
+                    Q_ARG(QString, QString{}), Q_ARG(QString, QString{})), "cannot import joint angles");
         require(text("jointTargetAxis0") == "目标 7.12" && text("jointAxis0") == "1.13" &&
                 !teach->property("targetDraft").toBool() && controller->property("jointMoveCalls").toInt() == 0,
                 "import changed actual readings or moved the robot");
-        require(QMetaObject::invokeMethod(controller.get(), "jointAnglesImported",
+        require(QMetaObject::invokeMethod(controller.get(), "coordinatesImported",
+                    Q_ARG(QString, QString{}), Q_ARG(QString, QString{}),
                     Q_ARG(QString, QString{}), Q_ARG(QString, QString("无效的关节角文件"))), "cannot report joint import failure");
         require(!item("jointTargetAxis0")->isVisible() && !item("moveJointAnglesButton")->isEnabled() &&
                 text("jointTargetSummary") == "无效的关节角文件", "failed import retained a stale joint target");
-        require(QMetaObject::invokeMethod(controller.get(), "jointAnglesImported",
-                    Q_ARG(QString, preciseJoints), Q_ARG(QString, QString{})), "cannot import joint angles again");
+        require(QMetaObject::invokeMethod(controller.get(), "coordinatesImported",
+                    Q_ARG(QString, preciseJoints), Q_ARG(QString, QString("joint")),
+                    Q_ARG(QString, QString{}), Q_ARG(QString, QString{})), "cannot import joint angles again");
         controller->setProperty("jointTelemetryFresh", false);
         require(text("jointAxis0") == "—" && !item("moveJointAnglesButton")->isEnabled() && !item("saveJointAnglesButton")->isEnabled(),
                 "stale joint telemetry permitted teaching");
@@ -681,16 +697,16 @@ SharedCollectionState {
         click(item("moveJointAnglesButton"));
         require(controller->property("jointMoveCalls").toInt() == 1 &&
                 controller->property("lastJointTarget").toString() == preciseJoints &&
-                !item("saveJointAnglesButton")->isEnabled() && !item("importJointAnglesButton")->isEnabled(),
+                !item("saveJointAnglesButton")->isEnabled() && !item("importCoordinatesButton")->isEnabled(),
                 "joint move did not preserve precision or lock teaching controls");
         click(item("teachStopButton"));
 
         click(item("importCoordinatesButton"));
-        require(controller->property("coordinateDialogCalls").toInt() == 1, "JSON chooser missing from main");
-        require(QMetaObject::invokeMethod(controller.get(), "coordinatesImported", Q_ARG(QString, QString("7,8,9,10,11,12")), Q_ARG(QString, QString("fixture-tool")), Q_ARG(QString, QString{})), "cannot import legacy coordinates"); QTest::qWait(20);
+        require(controller->property("coordinateDialogCalls").toInt() == 2, "JSON chooser missing from main");
+        require(QMetaObject::invokeMethod(controller.get(), "coordinatesImported", Q_ARG(QString, QString("7,8,9,10,11,12")), Q_ARG(QString, QString("tcp")), Q_ARG(QString, QString("fixture-tool")), Q_ARG(QString, QString{})), "cannot import legacy coordinates"); QTest::qWait(20);
         require(text("tcpAxis0").toDouble() == 7 && text("tcpAxis3").toDouble() == 11 && teach->property("feedback").toString().contains("fixture-tool"), "legacy axis import not converted into selected mode");
         const QString preciseJson = "7.123456789012345,8,9,10.123456789012345,11,12";
-        require(QMetaObject::invokeMethod(controller.get(), "coordinatesImported", Q_ARG(QString, preciseJson), Q_ARG(QString, QString("fixture-tool")), Q_ARG(QString, QString{})), "cannot import precise coordinates"); QTest::qWait(20);
+        require(QMetaObject::invokeMethod(controller.get(), "coordinatesImported", Q_ARG(QString, preciseJson), Q_ARG(QString, QString("tcp")), Q_ARG(QString, QString("fixture-tool")), Q_ARG(QString, QString{})), "cannot import precise coordinates"); QTest::qWait(20);
         require(teach->property("targetText").toString().split(',').front() == "7.123456789012345", "JSON import rounded away source double precision");
         setText("manualLinearSpeedInput", "12"); setText("manualAngularSpeedInput", "7.5");
         item("manualMoveButton")->forceActiveFocus(); QTest::keyClick(window, Qt::Key_Return); QTest::keyClick(window, Qt::Key_Space);
@@ -706,6 +722,7 @@ SharedCollectionState {
         const auto previousUndistortion = controller->property("undistortionEnabled");
         controller->setProperty("undistortionEnabled", false);
         click(item("configuredModeButton"));
+        if (argc > 7) require(screenshot(argv[7]), "configured screenshot failed");
         require(text("configuredPointSummary") == "12 个点位" && !item("ninePointPlan")->isVisible() &&
                 !item("saveConfiguredRaw")->isEnabled() && !item("saveConfiguredRaw")->property("checked").toBool(),
                 "configured mode did not show the point count and default RAW state");
@@ -860,7 +877,7 @@ SharedCollectionState {
         for (const QSize size : {QSize(1280,850), QSize(1280,800), QSize(1024,740), QSize(760,600)}) {
             window->resize(size); QTest::qWait(100);
             const QRectF viewport(0,0,size.width(),size.height());
-            for (const char* name : {"openCameraButton", "connectRobotButton", "settingsButton", "ninePointPlan", "ninePointButton", "tcpSelector", "savePoseButton", "previewButton", "quickUndistortButton", "crosshairToggle", "tcpTeachCard", "manualMoveButton", "tcpAxis0", "tcpAxis5", "jointAxis0", "jointAxis5", "saveJointAnglesButton", "importJointAnglesButton", "moveJointAnglesButton", "previewDirectionX", "previewDirectionY", "operationBrief"}) {
+            for (const char* name : {"openCameraButton", "connectRobotButton", "settingsButton", "ninePointPlan", "ninePointButton", "tcpSelector", "savePoseButton", "previewButton", "quickUndistortButton", "crosshairToggle", "tcpTeachCard", "manualMoveButton", "tcpAxis0", "tcpAxis5", "jointAxis0", "jointAxis5", "saveJointAnglesButton", "importCoordinatesButton", "moveJointAnglesButton", "previewDirectionX", "previewDirectionY", "operationBrief"}) {
                 if (!viewport.contains(bounds(item(name)))) std::cerr << name << " outside viewport at " << size.width() << "x" << size.height() << '\n';
                 require(viewport.contains(bounds(item(name))), "action clipped at supported size");
             }
@@ -878,8 +895,8 @@ SharedCollectionState {
                     bounds(item("tcpAxis0")).bottom() < bounds(item("jointAxis0")).top(),
                     "TCP axes and actual joint angles must each share one visible row");
             require(bounds(item("tcpAxis0")).width() >= 32 && bounds(item("tcpAxis0")).height() >= 25, "target field unreadable");
-            require(!bounds(item("saveJointAnglesButton")).intersects(bounds(item("importJointAnglesButton"))) &&
-                    !bounds(item("importJointAnglesButton")).intersects(bounds(item("moveJointAnglesButton"))),
+            require(!bounds(item("saveJointAnglesButton")).intersects(bounds(item("importCoordinatesButton"))) &&
+                    !bounds(item("importCoordinatesButton")).intersects(bounds(item("moveJointAnglesButton"))),
                     "joint actions overlap at supported size");
             editAxis(0, "123.45");
             auto* actualPose = item("actualPoseWhileEditing");

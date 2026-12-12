@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15
 import "."
 Button {
     id: control
+    property string glyph: ""
     property bool primary: false
     property bool quiet: false
     property bool danger: false
@@ -23,7 +24,7 @@ Button {
     rightPadding: leftPadding
     topPadding: 0; bottomPadding: 0
     hoverEnabled: true
-    opacity: enabled ? 1 : 0.42
+    opacity: enabled || selected || danger ? 1 : 0.48
     font.family: Theme.sans
     font.pixelSize: small ? Theme.meta : Theme.body
     font.weight: primary || selected || solidDanger || positive ? Font.DemiBold : Font.Normal
@@ -49,7 +50,16 @@ Button {
                     color: control.dot2Color
                 }
             }
+            Loader {
+                active: control.glyph !== ""; visible: active
+                anchors.verticalCenter: parent.verticalCenter
+                sourceComponent: CollectIcon {
+                    width: control.small ? 16 : 19; height: width; glyph: control.glyph
+                    ink: control.solidDanger || control.primary ? Theme.white : control.danger ? Theme.danger : Theme.ink2
+                }
+            }
             Text {
+                visible: control.text.length > 0
                 anchors.verticalCenter: parent.verticalCenter
                 text: control.text
                 font: control.font
@@ -70,14 +80,14 @@ Button {
         radius: control.pill ? Math.round(height / 2) : Theme.radiusControl
         color: control.solidDanger ? (control.down || control.hovered ? Theme.dangerHover : Theme.danger)
              : control.primary ? (control.down || control.hovered ? Theme.accentHover : Theme.accent)
-             : control.segmented ? (control.selected ? Theme.accent : control.down || control.hovered ? Theme.raised : "transparent")
+             : control.segmented ? (control.selected ? "#1A304C" : control.down || control.hovered ? Theme.raised : "transparent")
              : control.positive ? (control.down || control.hovered ? "#2E22C55E" : Theme.okSoft)
              : control.warningTone ? (control.down || control.hovered ? "#30F59E0B" : Theme.warningSoft)
              : control.selected ? Theme.accentSoft
              : control.down || control.hovered ? Theme.raisedHover
              : control.quiet ? "transparent"
              : Theme.raised
-        border.width: control.segmented && !control.selected ? 0 : (control.danger && !control.solidDanger ? 1.5 : 1)
+        border.width: (control.segmented && !control.selected || control.quiet && !control.activeFocus) ? 0 : (control.danger && !control.solidDanger ? 1.5 : 1)
         border.color: control.activeFocus ? Theme.accent
                     : control.solidDanger ? Theme.danger
                     : control.danger ? Theme.danger

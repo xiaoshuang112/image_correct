@@ -37,8 +37,15 @@ std::vector<ConfiguredPoint> readConfiguredOffsets(const std::string& paramPath)
     if (bytes.size() > maximumBytes) throw std::runtime_error("点位配置超过 64 KB");
     QJsonParseError error;
     const auto document = QJsonDocument::fromJson(bytes, &error);
-    if (error.error != QJsonParseError::NoError || !document.isObject())
-        throw std::runtime_error("点位配置须为 JSON 对象");
+    if (error.error != QJsonParseError::NoError) {
+        auto prefix = bytes.left(error.offset).trimmed();
+        if (prefix.endsWith('}')) prefix.chop(1);
+        const bool comma = prefix.trimmed().endsWith(',');
+        const auto line = bytes.left(comma ? bytes.lastIndexOf(',', error.offset) : error.offset).count('\n') + 1;
+        throw std::runtime_error(QString("点位配置第 %1 行：%2").arg(line)
+            .arg(comma ? QStringLiteral("请检查末尾逗号") : error.errorString()).toStdString());
+    }
+    if (!document.isObject()) throw std::runtime_error("点位配置须为 JSON 对象");
     const auto points = document.object();
     if (points.isEmpty()) throw std::runtime_error("点位配置为空");
 
@@ -391,8 +398,13 @@ void CollectionController::captureNinePoints(double xMm, double yMm, const QVari
 }
 QVariantMap CollectionController::configuredPointSummary() const {
     try {
-        const int count = static_cast<int>(readConfiguredOffsets(m_paramPath).size());
-        return {{"count", count}, {"error", QString{}}};
+        const auto points = readConfiguredOffsets(m_paramPath);
+        QVariantList preview;
+        for (const auto& point : points) {
+            if (preview.size() >= 8) break;
+            preview << QVariantMap{{"number", point.number}, {"rz", point.offset[5]}};
+        }
+        return {{"count", int(points.size())}, {"points", preview}, {"error", QString{}}};
     } catch (const std::exception& error) {
         return {{"count", 0}, {"error", QString::fromUtf8(error.what())}};
     }
@@ -698,6 +710,7 @@ void CollectionController::startCapture(CaptureMode mode, double xMm, double yMm
 void CollectionController::setSelectedTcp(const QString& name) {
     if (m_collectionBusy || !m_robotConnected || (!name.isEmpty() && !m_tcpNames.contains(name))) return;
     if (m_selectedTcp == name) return;
+    m_importedPose = {};
     m_selectedTcp = name;
     m_tcpPoseLastFailure.clear();
     ++m_tcpPoseGeneration;
@@ -709,6 +722,7 @@ void CollectionController::setSelectedTcp(const QString& name) {
 void CollectionController::refreshTcpTools() {
     if (m_collectionBusy || !m_robotConnected) return;
     const QString previous = m_selectedTcp;
+    m_importedPose = {};
     m_tcpNames.clear();
     m_selectedTcp.clear();
     ++m_tcpPoseGeneration;

@@ -233,9 +233,9 @@ struct CollectionControllerTestAccess {
         QDirIterator saved(output, {"joint_home.json"}, QDir::Files, QDirIterator::Subdirectories);
         require(saved.hasNext(), "named joint point was not saved");
         QString target, error;
-        QObject::connect(&controller, &CollectionController::jointAnglesImported,
-                         [&](const QString& values, const QString& failure) { target = values; error = failure; });
-        controller.importJointAngles(QUrl::fromLocalFile(saved.next()));
+        QObject::connect(&controller, &CollectionController::coordinatesImported,
+                         [&](const QString& values, const QString& kind, const QString&, const QString& failure) { if (kind == "joint") target = values; error = failure; });
+        controller.importCoordinates(QUrl::fromLocalFile(saved.next()));
         waitFor([&] { return !controller.collectionBusy(); });
         require(error.isEmpty() && target == "-1,2,-3.25,4,-5,6" && !robot.jointMoves && !robot.lines,
                 "saved joint point did not round-trip independently of motion");
@@ -291,34 +291,70 @@ struct CollectionControllerTestAccess {
     }
     static void verifyCoordinateImport(const QString& directory) {
         CollectionController controller;
+        robot.reset(); robot.failLine = false; robot.stopWorks = true; robot.stopCode = sucess;
+        prepare(controller, directory);
+        controller.m_tcpNames = QStringList{"ToolA", "ToolB"};
+        controller.setSelectedTcp("ToolB");
         const QString path = directory + "/coordinate.json";
         QFile file(path);
         require(file.open(QIODevice::WriteOnly), "cannot create coordinate fixture");
-        file.write(R"({"rz":6,"ry":5,"rx":4,"z":3,"y":2,"x":1,"tcp_name":"fixture"})");
+        file.write(R"({"rz":6,"ry":5,"rx":4,"z":3,"y":2,"x":1,"tcp_name":"ToolA","tcp_offset":[10,0,0,0,0,0]})");
         file.close();
-        QString result, tool, error;
+        QString result, tool, error, kind;
         int replies = 0;
         QObject::connect(&controller, &CollectionController::coordinatesImported,
-            [&](const QString& values, const QString& name, const QString& failure) {
+            [&](const QString& values, const QString& type, const QString& name, const QString& failure) {
+                kind = type;
                 ++replies; result = values; tool = name; error = failure;
             });
-        controller.chooseTcpCoordinateFile();
+        controller.chooseCoordinateFile();
         auto* dialog = qobject_cast<QFileDialog*>(controller.m_coordinateDialog.data());
         require(dialog && dialog->isVisible() && !controller.collectionBusy(), "file chooser blocked or started device work");
         dialog->selectFile(path);
         require(QMetaObject::invokeMethod(dialog, "accept"), "file chooser could not select JSON");
         waitFor([&] { return replies == 1; });
-        require(error.isEmpty() && result == "1,2,3,4,5,6" && tool == "fixture" &&
+        require(error.isEmpty() && result == "1,2,3,4,5,6" && tool == "ToolA" && controller.selectedTcp() == tool && kind == "tcp" &&
                 !controller.collectionBusy() && !controller.coordinatesImporting() && robot.lines == 0,
                 "file selection failed to deliver coordinates or triggered robot motion");
-        controller.importTcpCoordinates(QUrl::fromLocalFile(directory + "/missing.json"));
+        controller.importCoordinates(QUrl::fromLocalFile(directory + "/missing.json"));
         require(controller.coordinatesImporting() && controller.collectionBusy(), "import did not lock conflicting operations");
         waitFor([&] { return replies == 2; });
         require(!error.isEmpty() && !controller.collectionBusy() && robot.lines == 0, "failed import locked UI or moved robot");
         controller.m_collectionBusy = true;
-        controller.importTcpCoordinates(QUrl::fromLocalFile(path));
+        controller.importCoordinates(QUrl::fromLocalFile(path));
         require(replies == 3 && !error.isEmpty() && !controller.coordinatesImporting(), "busy controller accepted coordinate import");
         controller.m_collectionBusy = false;
+        controller.importCoordinates(QUrl::fromLocalFile(path));
+        waitFor([&] { return replies == 4 && controller.tcpPoseFresh(); });
+        controller.moveImportedPose("flange");
+        require(!controller.collectionBusy() && !robot.lines, "incorrect target type accepted");
+        controller.m_importedPose.offset[0] = 30;
+        controller.moveImportedPose("tcp");
+        waitFor([&] { return !controller.collectionBusy(); });
+        require(!robot.lines, "changed tool offset was not rechecked");
+        controller.importCoordinates(QUrl::fromLocalFile(path));
+        waitFor([&] { return replies == 5 && controller.tcpPoseFresh(); });
+        controller.moveImportedPose("tcp");
+        waitFor([&] { return !controller.collectionBusy(); });
+        require(robot.lines == 1 && robot.pose[0] == -9, "TCP motion lost the matched tool");
+        const auto capture = directory + "/capture_20261212_181422_028_8eb85acd_fused.json";
+        QFile img(capture);
+        require(img.open(QIODevice::WriteOnly), "cannot write flange fixture");
+        img.write(R"({"x":22,"y":2,"z":3,"rx":4,"ry":5,"rz":6})");
+        img.close();
+        controller.importCoordinates(QUrl::fromLocalFile(capture));
+        waitFor([&] { return replies == 6; });
+        require(kind == "flange" && robot.lines == 1, "import of image pose moved the robot");
+        controller.moveImportedPose("flange");
+        waitFor([&] { return !controller.collectionBusy(); });
+        require(robot.lines == 2 && robot.pose[0] == 22 && !controller.motionFault(),
+                "flange target inherited the selected TCP offset");
+        require(file.open(QIODevice::WriteOnly), "cannot change TCP fixture");
+        file.write(R"({"rz":6,"ry":5,"rx":4,"z":3,"y":2,"x":1,"tcp_name":"ToolA","tcp_offset":[1,0,0,0,0,0]})");
+        file.close();
+        controller.importCoordinates(QUrl::fromLocalFile(path));
+        waitFor([&] { return replies == 7; });
+        require(!error.isEmpty() && result.isEmpty() && robot.lines == 2, "mismatched tool offset accepted");
     }
     static void verifyPreviewVisibility(const QString& output) {
         CollectionController controller;
@@ -689,6 +725,7 @@ int main(int argc, char** argv) {
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temp.path());
         CollectionControllerTestAccess::verifyTeachPreferences();
         CollectionControllerTestAccess::verifyCoordinateImport(temp.path());
+        waitFor([&] { return robot.destroys == 1; });
         robot.reset(); robot.stopWorks = true; robot.stopCode = sucess;
         CollectionControllerTestAccess::verifyJointWorkflow(temp.path());
         waitFor([&] { return robot.destroys == 1; });

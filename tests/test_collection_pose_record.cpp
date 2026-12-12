@@ -149,30 +149,40 @@ int main(int argc, char** argv) {
         require(!collection::saveStandaloneTcpPose(image, base, pose, "探针A", offset, saved).isEmpty() &&
                 saved.isEmpty(), "blocked directory did not fail");
 
-        QString coordinates, tool;
-        require(collection::loadPoseCoordinates(firstPath, coordinates, tool).isEmpty() &&
-                coordinates == "500,-200,750,0,0,90" && tool == "探针A", "saved TCP JSON did not import in axis order");
+        collection::CoordinateRecord record;
+        const auto& coordinates = record.coordinates;
+        const auto& tool = record.tcpName;
+        require(collection::loadCoordinateRecord(firstPath, record).isEmpty() &&
+                coordinates == "500,-200,750,0,0,90" && tool == "探针A" && record.kind == "tcp" && record.offset[0] == offset[0], "saved TCP JSON did not import in axis order");
         const QString imported = temp.filePath("导入点位.json");
         auto import = [&](const QByteArray& bytes) {
             QFile file(imported);
             require(file.open(QIODevice::WriteOnly), "cannot write import fixture");
             require(file.write(bytes) == bytes.size(), "cannot write complete import fixture");
             file.close();
-            return collection::loadPoseCoordinates(imported, coordinates, tool);
+            return collection::loadCoordinateRecord(imported, record);
         };
         require(import(R"({"rx":179.99967118142848,"ry":-0.012766000975997492,"rz":0.02149207938819223,"x":-122.22233831535885,"y":-517.3887484334697,"z":131.66895532412371})").isEmpty(), "screenshot JSON rejected");
+        require(record.kind == "unmarked", "unmarked pose silently assigned a tool");
+        auto capture = temp.filePath("capture_20261212_181422_028_P01_fused_undistorted.json");
+        require(QFile::copy(imported, capture) && collection::loadCoordinateRecord(capture, record).isEmpty()
+                && record.kind == "flange", "capture not recognized as flange");
         const auto parts = coordinates.split(',');
         require(parts.size() == 6 && parts[0].toDouble() == -122.22233831535885 &&
                 parts[3].toDouble() == 179.99967118142848 && parts[5].toDouble() == 0.02149207938819223,
                 "import rounded coordinates or used JSON key order");
         for (const QByteArray& invalidJson : {QByteArray("[]"), QByteArray("{broken"),
+                QByteArray(R"({"x":1,"y":2,"z":3,"rx":4,"ry":5,"rz":6,"tcp_name":"a"})"),
+                QByteArray(R"({"x":1,"y":2,"z":3,"rx":4,"ry":5,"rz":6,"tcp_name":"a","tcp_offset":[0,0,1,2,null,3]})"),
+                QByteArray(R"({"x":1,"y":2,"z":3,"rx":4,"ry":5,"rz":6,"j1":1})"),
                 QByteArray(R"({"x":1,"y":2,"z":3,"rx":4,"ry":5})"),
+                QByteArray(R"({"x":100,"x":1,"y":2,"z":3,"rx":4,"ry":5,"rz":6})"),
                 QByteArray(R"({"x":null,"y":2,"z":3,"rx":4,"ry":5,"rz":6})"),
                 QByteArray(R"({"x":"1","y":2,"z":3,"rx":4,"ry":5,"rz":6})"),
                 QByteArray(R"({"x":1e999,"y":2,"z":3,"rx":4,"ry":5,"rz":6})"), QByteArray(65537, ' ')})
             require(!import(invalidJson).isEmpty() && coordinates.isEmpty(), "malformed or oversized JSON yielded motion coordinates");
-        require(!collection::loadPoseCoordinates(temp.filePath("missing.json"), coordinates, tool).isEmpty(), "missing file imported");
-        require(!collection::loadPoseCoordinates(matrixPath, coordinates, tool).isEmpty(), "transform matrix mistaken for six-axis coordinates");
+        require(!collection::loadCoordinateRecord(temp.filePath("missing.json"), record).isEmpty(), "missing file imported");
+        require(!collection::loadCoordinateRecord(matrixPath, record).isEmpty(), "transform matrix mistaken for six-axis coordinates");
         require(QDir(points).entryList({"*.png", "*.jpg"}, QDir::Files).isEmpty(), "TCP save created an image");
         require(read(image) == imageBytes, "TCP save changed image");
 
@@ -180,12 +190,12 @@ int main(int argc, char** argv) {
         const double angles[] = {179.99967118142848, -120, 0, 45, -90, 360};
         require(collection::saveStandaloneJointAngles(points, jointBase, angles, saved).isEmpty(),
                 "joint angle save failed");
-        const QString firstJointPath = saved;
+        const auto firstJointPath = saved;
         const auto firstJoint = read(saved);
         const auto joint = object(saved);
         require(joint.size() == 6 && joint["j1"].toDouble() == angles[0] &&
                 joint["j6"].toDouble() == angles[5], "joint record schema or units changed");
-        require(collection::loadJointAngles(saved, coordinates).isEmpty(), "joint angle import failed");
+        require(collection::loadCoordinateRecord(saved, record).isEmpty() && record.kind == "joint", "joint angle import failed");
         const auto jointParts = coordinates.split(',');
         require(jointParts.size() == 6, "joint record yielded wrong axis count");
         for (int i = 0; i < 6; ++i) require(jointParts[i].toDouble() == angles[i], "joint angle rounded or reordered");
@@ -199,15 +209,10 @@ int main(int argc, char** argv) {
         require(!collection::saveStandaloneJointAngles(points, jointBase, angles, saved).isEmpty() &&
                 saved.isEmpty(), "concurrent joint writer ignored");
         lock.unlock();
-        require(!collection::loadJointAngles(firstPath, coordinates).isEmpty() && coordinates.isEmpty(),
-                "TCP record imported as joint angles");
-        require(!collection::loadPoseCoordinates(firstJointPath, coordinates, tool).isEmpty() &&
-                coordinates.isEmpty(), "joint record imported as TCP coordinates");
         for (const auto& invalidJson : {QByteArray(R"({"j1":1,"j2":2,"j3":3,"j4":4,"j5":5})"),
                 QByteArray(R"({"j1":1,"j2":2,"j3":3,"j4":4,"j5":5,"j6":"6"})"),
                 QByteArray(R"({"j1":1,"j2":2,"j3":3,"j4":4,"j5":5,"j6":1e999})")}) {
-            import(invalidJson);
-            require(!collection::loadJointAngles(imported, coordinates).isEmpty() && coordinates.isEmpty(),
+            require(!import(invalidJson).isEmpty() && coordinates.isEmpty(),
                     "malformed joint JSON yielded angle coordinates");
         }
         std::cout << "Flange image records, named TCP metadata and joint angles passed\n";
