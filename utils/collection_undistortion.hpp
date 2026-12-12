@@ -29,6 +29,7 @@ inline constexpr char kProductionAlpha1PixelFrame[] =
 
 // Parameters of one shared remap. K_new is computed, never a stored constant.
 struct UndistortionGeometry {
+    std::string cameraSerial;
     cv::Mat originalCameraMatrix;
     cv::Mat computationCameraMatrix;
     cv::Mat distortion;

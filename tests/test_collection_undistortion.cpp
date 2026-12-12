@@ -102,8 +102,10 @@ int main(int argc, char** argv) {
         require(read(temp.filePath("capture_fused.json")) == read(temp.filePath("capture_fused_undistorted.json")),
                 "raw and corrected images have different pose metadata");
         require(read(temp.filePath("T_base_flange.json")) == initialMatrix, "paired save overwrote initial matrix");
-        require(collection::saveUndistortionMetadata(primary, geometry).isEmpty(), "pixel-frame record failed");
-        const auto frame = QJsonDocument::fromJson(read(temp.filePath("capture_fused_undistorted.pixel_frame.json"))).object();
+        const auto root = temp.filePath("undistorted");
+        const QDir group(collection::prepareUndistortedDirectory(root, geometry));
+        const auto metadata = group.filePath("pixel_frame.json");
+        const auto frame = QJsonDocument::fromJson(read(metadata)).object();
         require(frame["pixel_frame"].toString() == QString::fromLatin1(collection::kProductionAlpha1PixelFrame),
                 "saved pixel frame is not the production definition");
         require(!frame["cropped"].toBool() && !frame["flip_horizontal"].toBool() && !frame["flip_vertical"].toBool(),
@@ -113,8 +115,21 @@ int main(int argc, char** argv) {
         require(std::abs(frame["output_camera_matrix"].toArray()[0].toArray()[0].toDouble() - newK.at<double>(0, 0)) < 1e-9,
                 "saved K_new differs from the computed matrix");
         require(!QFile::exists(temp.filePath("capture_fused.pixel_frame.json")), "raw image received a pixel-frame record");
-        require(collection::saveUndistortionMetadata(primary, geometry).contains(QStringLiteral("不覆盖")),
-                "pixel-frame record was replaced");
+        require(group.path() == root && collection::prepareUndistortedDirectory(root, geometry) == root &&
+                frame["camera_serial"].toString() == "CAM-1", "first group not reused");
+        const auto initialRecord = read(metadata);
+        auto changed = geometry;
+        changed.distortion = geometry.distortion.clone();
+        changed.distortion.at<double>(0) += 0.01;
+        const auto alternate = collection::prepareUndistortedDirectory(root, changed);
+        require(alternate != root && collection::prepareUndistortedDirectory(root, changed) == alternate &&
+                read(metadata) == initialRecord, "changed calibration replaced the original record");
+        const QDir legacyDir(temp.filePath("legacy"));
+        require(QDir().mkpath(legacyDir.path()) && QFile::copy(primary, legacyDir.filePath("old.png")) &&
+                QFile::copy(metadata, legacyDir.filePath("old.pixel_frame.json")), "legacy setup failed");
+        require(collection::prepareUndistortedDirectory(legacyDir.path(), geometry) != legacyDir.path() &&
+                !legacyDir.exists("pixel_frame.json") && read(legacyDir.filePath("old.pixel_frame.json")) == initialRecord,
+                "legacy images were assigned new geometry");
         const auto savedRaw = read(rawPath), savedCorrected = read(primary);
         rejects([&] { collection::saveCaptureImages(raw, corrected, rawPath, temp.filePath("capture_fused_undistorted.png")); });
         require(read(rawPath) == savedRaw && read(primary) == savedCorrected, "collision overwrote images");
@@ -247,9 +262,9 @@ int main(int argc, char** argv) {
                 cv::norm(cv::imread(squarePng.toStdString()), reference, cv::NORM_INF) == 0 &&
                 cv::norm(cv::imread(squareRawPng.toStdString()), squareRaw, cv::NORM_INF) == 0,
                 "saved square PNG or original differs from its reference");
-        require(collection::saveUndistortionMetadata(squarePng, squareMaps.geometry()).isEmpty(),
-                "could not save production pixel geometry");
-        const auto squareRecord = QJsonDocument::fromJson(read(temp.filePath("square_undistorted.pixel_frame.json"))).object();
+        const QDir squareGroup(collection::prepareUndistortedDirectory(root, squareMaps.geometry()));
+        require(squareGroup != group && read(metadata) == initialRecord, "square projection mixed with legacy projection");
+        const auto squareRecord = QJsonDocument::fromJson(read(squareGroup.filePath("pixel_frame.json"))).object();
         const auto production = squareRecord["pixel_geometry"].toObject();
         const QString expectedIdentity = QStringLiteral(
             R"({"distortion":[-0.1208660846259944,0.06268151807693963,0.0008785042400708264,0.000606394986651896,0.0005010223761770032],"policy":"square_pixels_v1","raw_K":[1014.5314866587811,0.0,1220.6232446590507,0.0,1014.0868860512105,1019.8297194716779,0.0,0.0,1.0],"size":[2448,2048]})");

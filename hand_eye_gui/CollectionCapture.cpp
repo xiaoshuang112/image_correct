@@ -31,13 +31,14 @@ CameraOutputLayout prepareCameraOutputLayout(const QString& baseDir, const QStri
     CameraOutputLayout layout;
     layout.saveOriginal = !undistortion || naming.saveOriginal;
     const QString rawDirectory = undistortion ? QDir(baseDir).filePath("raw") : baseDir;
-    const QString correctedDirectory = QDir(baseDir).filePath("undistorted");
-    if ((layout.saveOriginal && !QDir().mkpath(rawDirectory)) ||
-        (undistortion && !QDir().mkpath(correctedDirectory)))
+    if (layout.saveOriginal && !QDir().mkpath(rawDirectory))
         throw std::runtime_error("无法创建图片保存子目录");
     const QString suffix = QStringLiteral(".") + imageFileExtension(naming.format);
     layout.rawPath = QDir(rawDirectory).filePath(stem + suffix);
-    layout.correctedPath = QDir(correctedDirectory).filePath(stem + "_undistorted" + suffix);
+    if (undistortion) {
+        const auto dir = prepareUndistortedDirectory(QDir(baseDir).filePath("undistorted"), undistortion->geometry());
+        layout.correctedPath = QDir(dir).filePath(stem + "_undistorted" + suffix);
+    }
     return layout;
 }
 
@@ -58,19 +59,13 @@ bool readFlangeFromFuture(std::future<std::array<double, 6>>& poseRead,
     return false;
 }
 
-QString recordSingleCameraMetadata(const QString& primaryPath, const QString& rawPath,
-    const std::shared_ptr<const UndistortionMaps>& undistortion, bool saveOriginal,
-    const double* posePtr) {
+QString recordCameraPoses(const QString& primaryPath, const CameraOutputLayout& layout, const double* posePtr) {
     QStringList warnings;
     const auto recordError = saveFlangePoseRecords(primaryPath, posePtr);
     if (!recordError.isEmpty()) warnings << recordError;
-    if (undistortion) {
-        const auto metadataError = saveUndistortionMetadata(primaryPath, undistortion->geometry());
-        if (!metadataError.isEmpty()) warnings << metadataError;
-        if (saveOriginal) {
-            const auto rawError = saveFlangePoseRecords(rawPath, posePtr);
-            if (!rawError.isEmpty()) warnings << rawError;
-        }
+    if (layout.saveOriginal && primaryPath != layout.rawPath) {
+        const auto rawError = saveFlangePoseRecords(layout.rawPath, posePtr);
+        if (!rawError.isEmpty()) warnings << rawError;
     }
     return warnings.join("；");
 }
@@ -146,8 +141,7 @@ CaptureResult captureAndSave(AICamera& camera, const QString& outputDirectory,
             std::array<double, 6> pose{};
             const bool valid = readFlangeFromFuture(poseRead, pose, poseError);
             QStringList warnings;
-            const auto metaErr = recordSingleCameraMetadata(
-                result.path, layout.rawPath, undistortion, layout.saveOriginal, valid ? pose.data() : nullptr);
+            const auto metaErr = recordCameraPoses(result.path, layout, valid ? pose.data() : nullptr);
             if (!metaErr.isEmpty()) warnings << metaErr;
             if (!poseError.isEmpty()) warnings << poseError;
             result.complete = valid && warnings.isEmpty();
@@ -280,11 +274,9 @@ DualCaptureResult captureDualAndSave(
             const bool valid = readFlangeFromFuture(poseRead, pose, poseError);
             const double* posePtr = valid ? pose.data() : nullptr;
             QStringList warnings;
-            const auto err1 = recordSingleCameraMetadata(
-                result.path1, layout1.rawPath, undistortion1, layout1.saveOriginal, posePtr);
+            const auto err1 = recordCameraPoses(result.path1, layout1, posePtr);
             if (!err1.isEmpty()) warnings << "相机 1：" + err1;
-            const auto err2 = recordSingleCameraMetadata(
-                result.path2, layout2.rawPath, undistortion2, layout2.saveOriginal, posePtr);
+            const auto err2 = recordCameraPoses(result.path2, layout2, posePtr);
             if (!err2.isEmpty()) warnings << "相机 2：" + err2;
             if (!poseError.isEmpty()) warnings << poseError;
             result.complete = valid && warnings.isEmpty();

@@ -1,7 +1,9 @@
 #include "CollectionImageRecord.hpp"
 #include "ImageSaveFormat.hpp"
 #include "third_party/nlohmann/json.hpp"
+#include <QCryptographicHash>
 #include <QDir>
+#include <QLockFile>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -24,7 +26,7 @@ std::vector<uchar> encode(const cv::Mat& image, ImageSaveFormat format) {
 }
 
 bool imageStemExists(const QFileInfo& image, ImageSaveFormat format) {
-    // Both formats use the same stem to name the pose and pixel-frame records.
+    // Both formats use the same stem to name the pose record.
     const auto other = format == ImageSaveFormat::Jpg ? ImageSaveFormat::Png : ImageSaveFormat::Jpg;
     return image.exists() || image.dir().exists(image.completeBaseName() + "." + imageFileExtension(other));
 }
@@ -81,14 +83,9 @@ QString saveCaptureImages(const cv::Mat& raw, const cv::Mat& corrected, const QS
     return correctedPath;
 }
 
-QString saveUndistortionMetadata(const QString& correctedImagePath,
-                                 const UndistortionGeometry& geometry) {
-    const QFileInfo image(correctedImagePath);
-    if (!parseImageSaveFormat(image.suffix().toLower().toStdString()) || geometry.outputCameraMatrix.empty())
-        return QStringLiteral("去畸变坐标记录无效，图片已保存");
-    const QString path = image.dir().filePath(image.completeBaseName() + ".pixel_frame.json");
-    if (QFileInfo::exists(path))
-        return QStringLiteral("去畸变坐标记录已存在，本次不覆盖");
+QString prepareUndistortedDirectory(const QString& root, const UndistortionGeometry& geometry) {
+    if (geometry.outputCameraMatrix.empty())
+        throw std::runtime_error("去畸变坐标记录无效");
     const auto matrix = [](const cv::Mat& source) {
         cv::Mat values;
         source.convertTo(values, CV_64F);
@@ -110,6 +107,7 @@ QString saveUndistortionMetadata(const QString& correctedImagePath,
         return line;
     };
     QJsonObject record{
+        {"camera_serial", QString::fromStdString(geometry.cameraSerial)},
         {"pixel_frame", QString::fromLatin1(geometry.pixelFrame)},
         {"original_camera_matrix", matrix(geometry.originalCameraMatrix)},
         {"computation_camera_matrix", matrix(geometry.computationCameraMatrix)},
@@ -141,10 +139,35 @@ QString saveUndistortionMetadata(const QString& correctedImagePath,
         };
     }
     const QByteArray bytes = QJsonDocument(record).toJson(QJsonDocument::Indented);
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
-        return QStringLiteral("去畸变坐标记录保存失败：") + file.errorString();
-    return {};
+    if (!QDir().mkpath(root))
+        throw std::runtime_error("无法创建去畸变图片目录");
+    QLockFile lock(root + ".lock");
+    if (!lock.tryLock(1000))
+        throw std::runtime_error("无法锁定去畸变图片目录");
+
+    // Never assign new calibration to existing images, including legacy captures
+    // with per-image records. Compare the full record even in a hashed directory.
+    const auto prepare = [&](const QDir& dir) {
+        const QString path = dir.filePath("pixel_frame.json");
+        QFile existing(path);
+        if (existing.exists()) {
+            if (!existing.open(QIODevice::ReadOnly))
+                throw std::runtime_error("无法读取已有去畸变坐标记录");
+            return existing.size() == bytes.size() && existing.readAll() == bytes;
+        }
+        if (!dir.isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot))
+            return false;
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+            throw std::runtime_error(("去畸变坐标记录保存失败：" + file.errorString()).toStdString());
+        return true;
+    };
+    if (prepare(QDir(root))) return root;
+    const auto id = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex().left(16);
+    const QString group = QDir(root).filePath("frame_" + QString::fromLatin1(id));
+    if (!QDir().mkpath(group) || !prepare(QDir(group)))
+        throw std::runtime_error("无法创建去畸变分组或已有坐标记录不匹配，本次不覆盖");
+    return group;
 }
 
 } // namespace collection

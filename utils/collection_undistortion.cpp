@@ -141,6 +141,7 @@ UndistortionMaps::UndistortionMaps(const UndistortionCalibration& calibration,
     m_geometry.flipVertical = false;
     m_geometry.pixelFrame = square ? kSquarePixelsProjection : kProductionAlpha1PixelFrame;
     m_geometry.projection = projection;
+    m_geometry.cameraSerial = serial;
     m_geometry.cameraOrientation = cameraOrientation;
 }
 

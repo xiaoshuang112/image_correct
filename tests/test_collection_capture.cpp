@@ -129,7 +129,7 @@ int main(int argc, char** argv) {
         require(corrected.complete && QFileInfo(corrected.path).dir().absolutePath() == day.filePath("undistorted") &&
                 corrected.path.endsWith("_fused_undistorted.jpg") && QFileInfo::exists(raw) &&
                 record(jsonPath(raw)) == record(jsonPath(corrected.path)) &&
-                QFileInfo::exists(corrected.path.left(corrected.path.size()-4) + ".pixel_frame.json"),
+                day.exists("undistorted/pixel_frame.json"),
                 "undistorted/raw pair or metadata format changed");
         require(day.entryList({"*.jpg"}, QDir::Files).size() > 0 &&
                 !QFileInfo::exists(day.filePath(filename)) &&
@@ -143,7 +143,7 @@ int main(int argc, char** argv) {
         require(correctedOnly.complete && correctedOnly.path == configuredDay.filePath(
                     "undistorted/capture_20261103_235959_999_P01_fused_undistorted.jpg") &&
                 QFileInfo::exists(jsonPath(correctedOnly.path)) &&
-                QFileInfo::exists(correctedOnly.path.left(correctedOnly.path.size() - 4) + ".pixel_frame.json") &&
+                configuredDay.exists("undistorted/pixel_frame.json") &&
                 !QFileInfo::exists(configuredDay.filePath("raw")),
                 "corrected-only capture created an original or omitted a corrected record");
         const auto configuredPair = collection::captureAndSave(camera, configuredRoot, time,
@@ -152,6 +152,28 @@ int main(int argc, char** argv) {
         require(configuredPair.complete && QFileInfo::exists(configuredRaw) &&
                 record(jsonPath(configuredRaw)) == record(jsonPath(configuredPair.path)),
                 "checked RAW option did not save a matching original");
+        const QDir group = QFileInfo(correctedOnly.path).dir();
+        require(group == QFileInfo(configuredPair.path).dir() &&
+                group.entryList({"*pixel_frame.json"}, QDir::Files) == QStringList{"pixel_frame.json"},
+                "matching shots must share one record without per-image sidecars");
+        const auto otherCamera = std::make_shared<collection::UndistortionMaps>(calibration, cv::Size(32,32), "B");
+        const auto switched = collection::captureAndSave(camera, configuredRoot, time,
+            {5000,8500}, otherCamera, readPose, cancelled, {}, {"P04", false, collection::ImageSaveFormat::Png});
+        const QDir otherGroup = QFileInfo(switched.path).dir();
+        require(switched.complete && otherGroup != group && otherGroup.dirName().startsWith("frame_") &&
+                record(otherGroup.filePath("pixel_frame.json"))["camera_serial"].toString() == "B" &&
+                QFileInfo::exists(jsonPath(switched.path)) && otherGroup.exists("T_base_flange.json"),
+                "changed camera reused old geometry or split pose and image");
+        const auto again = collection::captureAndSave(camera, configuredRoot, time,
+            {5000,8500}, otherCamera, readPose, cancelled, {}, {"P05", false});
+        require(again.complete && QFileInfo(again.path).dir() == otherGroup,
+                "same camera did not reuse its group across JPG/PNG captures");
+        require(QFile::remove(otherGroup.filePath("pixel_frame.json")), "cannot simulate missing record");
+        const auto incomplete = collection::captureAndSave(camera, configuredRoot, time,
+            {5000,8500}, otherCamera, readPose, cancelled, {}, {"P06", true});
+        require(!incomplete.complete && incomplete.path.isEmpty() &&
+                otherGroup.entryList({"*P06*"}).isEmpty() && QDir(configuredDay.filePath("raw")).entryList({"*P06*"}).isEmpty(),
+                "unverified group allowed partial capture or automatic continuation");
         const auto differentFormat = collection::captureAndSave(camera, configuredRoot, time,
             {5000,8500}, maps, readPose, cancelled, {}, {"P02", true, collection::ImageSaveFormat::Png});
         require(!differentFormat.complete && differentFormat.path.isEmpty() &&
@@ -218,8 +240,8 @@ int main(int argc, char** argv) {
                 QFileInfo::exists(expectedCam1) && QFileInfo::exists(expectedCam2) &&
                 QFileInfo::exists(expectedRaw1) && QFileInfo::exists(expectedRaw2) &&
                 record(jsonPath(expectedCam1)) == record(jsonPath(expectedCam2)) &&
-                QFileInfo::exists(expectedCam1.left(expectedCam1.size() - 4) + ".pixel_frame.json") &&
-                QFileInfo::exists(expectedCam2.left(expectedCam2.size() - 4) + ".pixel_frame.json"),
+                dualDay.exists("cam1/undistorted/pixel_frame.json") &&
+                dualDay.exists("cam2/undistorted/pixel_frame.json"),
                 "dual paired output layout or metadata mismatch");
         QFile png(expectedCam1);
         require(png.open(QIODevice::ReadOnly) && png.read(8) == QByteArray::fromHex("89504e470d0a1a0a"),
