@@ -563,6 +563,13 @@ struct CollectionControllerTestAccess {
         };
         require(controller.configuredPointSummary()["error"].toString().contains("move_tcp_points.json"),
                 "missing point file did not report its name");
+        write(R"({
+            "p8":{"x":0,"y":0,"z":0,"rx":0,"ry":0,"rz":15}，
+            "p9":{"x":10,"y":0,"z":0,"rx":0,"ry":0,"rz":0}
+        })");
+        const auto error = controller.configuredPointSummary()["error"].toString();
+        require(error.contains("第 2 行") && error.contains("中文逗号"),
+                "full-width comma missing its row and correction hint");
         write(R"({"p1":{"x":1,"y":0,"z":0,"rx":0,"ry":0}})");
         QVariantMap refreshed;
         QObject::connect(&controller, &CollectionController::configuredPreviewChanged,

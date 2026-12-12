@@ -41,6 +41,11 @@ std::vector<ConfiguredPoint> readConfiguredOffsets(const std::string& paramPath,
     QJsonParseError error;
     const auto document = QJsonDocument::fromJson(bytes, &error);
     if (error.error != QJsonParseError::NoError) {
+        const auto fullWidthComma = bytes.indexOf("，");
+        if (fullWidthComma >= 0) {
+            const auto line = bytes.left(fullWidthComma).count('\n') + 1;
+            throw std::runtime_error(QString("点位配置第 %1 行：请将中文逗号「，」改为英文逗号「,」").arg(line).toStdString());
+        }
         auto prefix = bytes.left(error.offset).trimmed();
         if (prefix.endsWith('}')) prefix.chop(1);
         const bool comma = prefix.trimmed().endsWith(',');
