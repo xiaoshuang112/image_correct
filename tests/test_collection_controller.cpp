@@ -474,10 +474,11 @@ struct CollectionControllerTestAccess {
         CollectionController controller;
         controller.m_imageProvider = &provider;
         controller.m_paramPath = paramDir.toStdString() + "/";
-        controller.m_outputDirectory = QDir(root).filePath("dual-output");
         controller.m_exposureList = "5000,8500";
         controller.m_exposure2List = "6000,9500";
         controller.initializeCollection();
+        // initializeCollection installs the user's Pictures path. Keep mock captures in this test's temporary directory.
+        controller.m_outputDirectory = QDir(root).filePath("dual-output");
         require(controller.handEyePath().endsWith("cam1_hand_eye_result.yaml") &&
                 controller.handEyePath2().endsWith("cam2_hand_eye_result.yaml") &&
                 controller.undistortionReady() && controller.undistortion2Ready(),

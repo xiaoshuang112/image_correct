@@ -24,7 +24,7 @@ ComboBox {
     indicator: Text {
         x: control.width - width - 7
         anchors.verticalCenter: parent.verticalCenter
-        text: "⌄"; font.pixelSize: 14; color: Theme.ink2
+        text: "⌄"; font.pixelSize: Math.max(14, control.font.pixelSize); color: Theme.ink2
     }
     background: Rectangle {
         color: Theme.surfaceAlt
@@ -34,7 +34,7 @@ ComboBox {
     }
     delegate: ItemDelegate {
         id: itemDelegate
-        width: control.popup.availableWidth; implicitHeight: 32; text: modelData
+        width: control.popup.availableWidth; implicitHeight: Math.max(32, control.height); text: modelData
         hoverEnabled: true
         font: control.font
         contentItem: Text {

@@ -54,7 +54,7 @@ Button {
                 active: control.glyph !== ""; visible: active
                 anchors.verticalCenter: parent.verticalCenter
                 sourceComponent: CollectIcon {
-                    width: control.small ? 16 : 19; height: width; glyph: control.glyph
+                    width: Math.max(control.small ? 16 : 19, control.font.pixelSize + 4); height: width; glyph: control.glyph
                     ink: control.solidDanger || control.primary ? Theme.white : control.danger ? Theme.danger : Theme.ink2
                 }
             }

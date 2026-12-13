@@ -8,6 +8,7 @@ ColumnLayout {
     property var controller
     property bool locked: false
     property bool compact: false
+    property real uiScale: 1
     property int activeIndex: -1
     property var plan: ({count: 0, error: ""})
     property bool changed: false
@@ -18,8 +19,10 @@ ColumnLayout {
     readonly property var groups: split ? [axes.filter(function(i) { return i < 3 }),
                                              axes.filter(function(i) { return i >= 3 })] : [axes]
     readonly property bool ready: !!plan.revision && !plan.error && plan.count > 0
-    readonly property int pointWidth: 40
-    spacing: compact ? 4 : 8
+    readonly property int pointWidth: Math.max(40, Math.round(60 * uiScale))
+    readonly property int body: Math.max(12, Math.round(18 * uiScale))
+    readonly property int meta: Math.max(11, Math.round(16 * uiScale))
+    spacing: compact ? 3 : Math.round(12 * uiScale)
 
     function load(summary, changedOnDisk) {
         plan = summary
@@ -42,31 +45,36 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth: true
-        HmiText {
-            text: "move_tcp_points.json"; font.family: Theme.mono; font.pixelSize: 12; color: Theme.ink
-            Layout.fillWidth: true; elide: Text.ElideRight; wrapMode: Text.NoWrap
+        ColumnLayout {
+            Layout.fillWidth: true; Layout.minimumWidth: 0
+            HmiText {
+                visible: !panel.changed || !panel.compact
+                text: "move_tcp_points.json"; font.family: Theme.mono; font.pixelSize: panel.body; color: Theme.ink
+                Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight; wrapMode: Text.NoWrap
+            }
+            HmiText {
+                objectName: "configuredChangedNotice"; visible: panel.changed
+                text: "文件已更新，请核对后再次开始"; color: Theme.warningText; font.pixelSize: panel.body
+            }
         }
         CollectButton {
             objectName: "reloadConfiguredPoints"; text: "↻"; quiet: true; small: true
-            leftPadding: 5; implicitHeight: 26; font.pixelSize: 18; enabled: !panel.locked
+            leftPadding: 5; implicitHeight: compact ? 22 : panel.body * 2
+            font.pixelSize: Math.round(panel.body * 1.4); enabled: !panel.locked
             ToolTip.visible: hovered; ToolTip.delay: 500; ToolTip.text: "重新读取点位"
             onClicked: panel.refresh()
         }
     }
-    HmiText {
-        objectName: "configuredChangedNotice"; visible: panel.changed
-        text: "文件已更新，请核对后再次开始"; color: Theme.warningText; font.pixelSize: 12
-    }
     RowLayout {
         Layout.fillWidth: true
         HmiText {
-            visible: panel.ready; font.pixelSize: 12
+            visible: panel.ready; font.pixelSize: panel.body
             text: !panel.axes.length ? "基准位" : panel.cards ? "Rz 偏移" : panel.split ? "平移 mm · 旋转 °" : "相对基准位"
         }
         HmiText {
             objectName: "configuredPointSummary"; Layout.fillWidth: true; Layout.minimumWidth: 0
             text: panel.plan.error || panel.plan.count + " 个点位"
-            font.pixelSize: Theme.meta; color: panel.plan.error ? Theme.warningText : Theme.ink2
+            font.pixelSize: panel.body; color: panel.plan.error ? Theme.warningText : Theme.ink2
             horizontalAlignment: panel.plan.error ? Text.AlignLeft : Text.AlignRight
             maximumLineCount: 3; elide: Text.ElideRight
             HoverHandler { id: hover }
@@ -75,13 +83,13 @@ ColumnLayout {
     }
     Row {
         visible: panel.ready && !panel.cards && !panel.split
-        HmiText { width: panel.pointWidth; text: "点位"; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 11 }
+        HmiText { width: panel.pointWidth; text: "点位"; horizontalAlignment: Text.AlignHCenter; font.pixelSize: panel.meta }
         Repeater {
             model: panel.axes
             HmiText {
                 objectName: "configuredHeader" + index
                 width: (grid.cellWidth - panel.pointWidth - 4) / panel.axes.length
-                text: panel.label(modelData); horizontalAlignment: Text.AlignHCenter; font.pixelSize: 11
+                text: panel.label(modelData); horizontalAlignment: Text.AlignHCenter; font.pixelSize: panel.meta
             }
         }
     }
@@ -90,7 +98,7 @@ ColumnLayout {
         Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 0
         clip: true; boundsBehavior: Flickable.StopAtBounds; keyNavigationEnabled: false
         cellWidth: Math.max(1, Math.floor((width - 6) / (panel.cards ? 4 : 1)))
-        cellHeight: panel.cards ? (panel.compact ? 40 : 56) : panel.split ? 52 : 38
+        cellHeight: panel.cards || panel.split ? (panel.compact ? 46 : panel.body * 4 + 4) : panel.body * 3
         model: panel.plan.points || []
         ScrollBar.vertical: ScrollBar {
             width: 5; padding: 0; policy: grid.contentHeight > grid.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
@@ -118,13 +126,13 @@ ColumnLayout {
                     width: panel.cards ? parent.width : panel.pointWidth
                     HmiText {
                         width: parent.width; text: entry.name; horizontalAlignment: Text.AlignHCenter
-                        font.family: Theme.mono; font.pixelSize: panel.cards || entry.atOrigin ? 11 : 12
+                        font.family: Theme.mono; font.pixelSize: panel.cards || entry.atOrigin ? panel.meta : panel.body
                         color: entry.active ? Theme.white : Theme.ink2; elide: Text.ElideRight; wrapMode: Text.NoWrap
                     }
                     HmiText {
                         visible: panel.cards || entry.atOrigin; width: parent.width; horizontalAlignment: Text.AlignHCenter
                         text: entry.atOrigin ? "基准位" : panel.signedValue(entry.offsets[5]) + "°"
-                        font.pixelSize: !panel.cards ? 10 : panel.compact ? 11 : 13; color: Theme.ink; font.weight: Font.DemiBold
+                        font.pixelSize: panel.cards ? panel.body : panel.meta; color: Theme.ink; font.weight: Font.DemiBold
                         fontSizeMode: Text.Fit; minimumPixelSize: 9; elide: Text.ElideRight; wrapMode: Text.NoWrap
                     }
                 }
@@ -142,7 +150,7 @@ ColumnLayout {
                                     width: line.width / line.columns.length
                                     text: (panel.split ? panel.labels[modelData] + " " : "") + panel.signedValue(entry.offsets[modelData])
                                     horizontalAlignment: Text.AlignHCenter; wrapMode: Text.NoWrap; elide: Text.ElideRight
-                                    font.family: Theme.mono; font.pixelSize: panel.split ? 12 : 13
+                                    font.family: Theme.mono; font.pixelSize: panel.body
                                     fontSizeMode: Text.Fit; minimumPixelSize: 10
                                     color: entry.active || entry.offsets[modelData] !== 0 ? Theme.ink : Theme.ink3
                                 }

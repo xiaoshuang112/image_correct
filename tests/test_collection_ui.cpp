@@ -1,6 +1,7 @@
 #include <QGuiApplication>
 #include <QClipboard>
 #include <QDir>
+#include <QFont>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
 #include <QQmlContext>
@@ -425,6 +426,11 @@ SharedCollectionState {
             if (result->image().isNull()) completed.wait(2000);
             return result->image().save(QString::fromLocal8Bit(path));
         };
+        auto layoutShot = [&](const QString& name) {
+            if (argc <= 11) return;
+            const QDir out(QString::fromLocal8Bit(argv[11]));
+            require(screenshot(out.filePath(name + ".png").toLocal8Bit().constData()), "layout screenshot failed");
+        };
         auto pageIs = [&](const char* value) { return window->property("page").toString() == value; };
         auto count = [&]() { return controller->property("savedImageCount").toInt(); };
         auto* imageArea = item("captureImageArea");
@@ -521,6 +527,12 @@ SharedCollectionState {
         require(controller->property("manualMoveCalls").toInt() == 0 && count() == 2, "target keyboard activated motion/capture");
         click(item("useCurrentPoseButton"));
         require(!teach->property("targetDraft").toBool() && text("tcpAxis0") == "101.00", "discard did not resume telemetry");
+        click(item("axisModeButton"));
+        require(modeSelector->property("currentIndex").toInt() == 0 && text("tcpAxis3") == "2.00",
+                "wide axis selector did not update the live display");
+        click(item("eulerModeButton"));
+        require(modeSelector->property("currentIndex").toInt() == 1 && text("tcpAxis3") == "3.00",
+                "wide Euler selector did not update the live display");
         auto press = [&](QQuickItem* target) { QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, target->mapToScene(QPointF(target->width()/2,target->height()/2)).toPoint()); };
         auto release = [&](QQuickItem* target) { QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, target->mapToScene(QPointF(target->width()/2,target->height()/2)).toPoint()); QTest::qWait(20); };
         auto* jog = item("jog0Plus");
@@ -551,6 +563,20 @@ SharedCollectionState {
         press(jog); QTest::qWait(100); window->setProperty("page", "settings"); QTest::qWait(220); release(jog);
         require(controller->property("jogCalls").toInt() == 5, "page change did not cancel pending hold");
         window->setProperty("page", "main"); QTest::qWait(20);
+        const auto initialSize = window->size();
+        startHold();
+        window->resize(1024,740);
+        require(QTest::qWaitFor([&] { return !controller->property("jogActive").toBool() && !teach->property("jogHeld").toBool(); }, 1000),
+                "changing layout while pressed did not stop jogging");
+        release(jog);
+        window->resize(initialSize); QTest::qWait(100);
+        auto* speedEditor = item("manualLinearSpeedInput");
+        speedEditor->forceActiveFocus();
+        for (const auto size : {QSize(760,600), initialSize}) {
+            window->resize(size); QTest::qWait(100);
+            require(speedEditor->hasActiveFocus() && !window->property("shortcutReady").toBool(),
+                    "changing layout during speed editing re-enabled capture shortcuts");
+        }
         require(QMetaObject::invokeMethod(controller.get(), "setPreviewDirections", Q_ARG(QVariant, QVariant("right")), Q_ARG(QVariant, QVariant("right"))), "direction update failed"); QTest::qWait(10);
         require(item("previewDirectionY")->property("choices").toList().size() == 2 && controller->property("previewPositiveY").toString() == "up", "directions not perpendicular");
         invoke("frameUpdated");
@@ -725,6 +751,13 @@ SharedCollectionState {
         const QString preciseJson = "7.123456789012345,8,9,10.123456789012345,11,12";
         require(QMetaObject::invokeMethod(controller.get(), "coordinatesImported", Q_ARG(QString, preciseJson), Q_ARG(QString, QString("tcp")), Q_ARG(QString, QString("fixture-tool")), Q_ARG(QString, QString{})), "cannot import precise coordinates"); QTest::qWait(20);
         require(teach->property("targetText").toString().split(',').front() == "7.123456789012345", "JSON import rounded away source double precision");
+        const auto importedTarget = teach->property("targetText");
+        for (const auto size : {QSize(760,600), initialSize}) {
+            window->resize(size); QTest::qWait(100);
+            require(teach->property("targetText") == importedTarget && item("tcpAxis0")->property("readOnly").toBool() &&
+                    !item("jog0Plus")->isEnabled() && controller->property("manualMoveCalls").toInt() == 0,
+                    "changing layout lost the imported target or enabled jogging");
+        }
         setText("manualLinearSpeedInput", "12"); setText("manualAngularSpeedInput", "7.5");
         item("manualMoveButton")->forceActiveFocus(); QTest::keyClick(window, Qt::Key_Return); QTest::keyClick(window, Qt::Key_Space);
         require(controller->property("manualMoveCalls").toInt() == 0, "keyboard activated explicit target movement");
@@ -846,6 +879,8 @@ SharedCollectionState {
 
         // Dual-camera mode toggle, one-click preview switching (button + Tab) & cam2 settings
         click(item("singleModeButton"));
+        require(!window->property("progressFinished").toBool() && !text("ninePointProgress").contains("9/9"),
+                "changing capture mode left the previous plan's progress on screen");
         click(item("openCameraButton")); // disconnect first
         require(!controller->property("cameraOpened").toBool(), "disconnect before dual switch failed");
         click(item("dualCameraModeButton"));
@@ -863,6 +898,21 @@ SharedCollectionState {
                 text("frameMetadata").contains("相机 2") && !item("previewDirectionGizmo")->isVisible() &&
                 !item("crosshairToggle")->isEnabled() && !window->property("crosshairVisibleOnPreview").toBool(),
                 "switching to cam2 left crosshair switch active or cam1 gizmo visible");
+        const auto originalArea = bounds(imageArea);
+        click(item("expandPreview"));
+        require(QTest::qWaitFor([&] {
+            return !teach->isVisible() && !item("mainControls")->isVisible() && !item("tcpSelector")->isVisible() &&
+                   bounds(imageArea).width() > originalArea.width() && item("previewCam2Button")->isVisible();
+        }, 1000), "expanding the dual preview left side controls over the image");
+        layoutShot("dual-expanded");
+        click(item("previewCam1Button"));
+        require(controller->property("activePreviewCamera").toInt() == 1, "expanded camera selector inactive");
+        click(item("previewCam2Button"));
+        click(item("expandPreview"));
+        require(QTest::qWaitFor([&] {
+            return bounds(imageArea) == originalArea && item("tcpSelector")->isVisible() &&
+                   controller->property("activePreviewCamera").toInt() == 2 && !item("crosshairToggle")->isEnabled();
+        }, 1000), "restoring the layout changed the camera or crosshair state");
         auto* crosshairToggleItem = item("crosshairToggle");
         QTest::mouseMove(window, crosshairToggleItem->mapToScene(QPointF(crosshairToggleItem->width() / 2, crosshairToggleItem->height() / 2)).toPoint());
         QTest::qWait(20);
@@ -923,20 +973,58 @@ SharedCollectionState {
         require(window->property("showCrosshair").toBool(), "crosshair toggle did not restore crosshair");
         click(item("ninePointModeButton"));
 
-        for (const QSize size : {QSize(1280,850), QSize(1280,800), QSize(1024,740), QSize(760,600)}) {
+        struct LayoutCase { QSize size; bool wide; bool checkSettings = false; };
+        const LayoutCase layouts[]{
+            {{2560,1506}, true}, {{1920,1080}, true}, {{1366,768}, true}, {{1280,720}, true},
+            {{1260,720}, true}, {{1280,719}, false}, {{1280,1080}, false},
+            {{1280,850}, true, true}, {{1280,800}, true, true}, {{1024,740}, false, true}, {{760,600}, false, true}
+        };
+        for (const auto& layout : layouts) {
+            const auto size = layout.size;
+            const bool wide = layout.wide;
             window->resize(size); QTest::qWait(100);
             const QRectF viewport(0,0,size.width(),size.height());
-            for (const char* name : {"openCameraButton", "connectRobotButton", "settingsButton", "ninePointPlan", "ninePointButton", "tcpSelector", "savePoseButton", "previewButton", "quickUndistortButton", "crosshairToggle", "tcpTeachCard", "manualMoveButton", "tcpAxis0", "tcpAxis5", "jointAxis0", "jointAxis5", "saveJointAnglesButton", "importCoordinatesButton", "moveJointAnglesButton", "previewDirectionX", "previewDirectionY", "operationBrief"}) {
-                if (!viewport.contains(bounds(item(name)))) std::cerr << name << " outside viewport at " << size.width() << "x" << size.height() << '\n';
-                require(viewport.contains(bounds(item(name))), "action clipped at supported size");
-            }
-            require(qAbs(bounds(item("mainControls")).bottom() - bounds(item("mainRightColumn")).bottom()) < 1, "main columns not bottom aligned");
-            require(bounds(item("captureImageArea")).height() >= 160, "preview too small");
+            require(wide == window->property("wideLayout").toBool(), "unexpected layout at a supported screen size");
+            const auto image = bounds(imageArea);
+            const auto left = bounds(item("mainControls"));
+            const auto center = bounds(item("mainRightColumn"));
+            const auto right = bounds(wide ? item("teachRail") : teach);
+            auto checkControls = [&](QRectF region, std::initializer_list<const char*> names) {
+                for (const auto* name : names) {
+                    auto* control = item(name);
+                    const auto rect = bounds(control);
+                    if (!control->isVisible() || rect.isEmpty() || !viewport.contains(rect) ||
+                        !region.adjusted(-1,-1,1,1).contains(rect)) {
+                        std::cerr << name << " at " << viewport.width() << 'x' << viewport.height() << '\n';
+                        throw std::runtime_error("action hidden, clipped or outside its panel");
+                    }
+                }
+            };
+            checkControls(viewport, {"openCameraButton", "connectRobotButton", "settingsButton", "tcpTeachCard"});
+            checkControls(left, {"ninePointPlan", "ninePointButton", "operationBrief"});
+            checkControls(wide ? bounds(item("cameraControls")) : center,
+                          {"previewButton", "expandPreview", "quickUndistortButton", "crosshairToggle", "previewDirectionX", "previewDirectionY"});
+            checkControls(right, {"tcpSelector", "manualLinearSpeedInput", "manualAngularSpeedInput",
+                                  "savePoseButton", "copyPoseButton", "saveJointAnglesButton", "importCoordinatesButton"});
+            checkControls(bounds(teach), {"tcpAxis0", "tcpAxis5", "jointAxis0", "jointAxis5", "jog0Minus", "jog5Plus",
+                                          "manualMoveButton", "moveJointAnglesButton", "teachStopButton"});
+            require(image.height() >= 160, "preview too small");
             require(!bounds(item("ninePointButton")).intersects(bounds(item("tcpSelector"))), "capture overlaps TCP selector");
-            require(bounds(item("previewButton")).bottom() <= bounds(item("captureImageArea")).top() + 1, "preview control not docked in viewfinder toolbar");
+            if (wide) {
+                const auto rail = bounds(item("captureRail"));
+                require(rail.right() <= image.left() && image.right() <= right.left() &&
+                        qAbs(rail.width() - right.width()) <= 1 && qAbs(rail.bottom() - center.bottom()) <= 1 &&
+                        qAbs(right.bottom() - center.bottom()) <= 1 && center.bottom() <= bounds(teach).top() &&
+                        left.bottom() <= bounds(item("cameraControls")).top(), "preview and side rails overlap or are misaligned");
+                require(!bounds(item("teachStopButton")).intersects(bounds(item("manualMoveButton"))) &&
+                        !bounds(item("teachStopButton")).intersects(bounds(item("moveJointAnglesButton"))),
+                        "stop button overlaps a move action");
+            } else {
+                require(qAbs(left.bottom() - center.bottom()) < 1, "main columns not bottom aligned");
+                require(bounds(item("previewButton")).bottom() <= image.top() + 1, "preview control not docked in viewfinder toolbar");
+            }
             require(!bounds(item("previewButton")).intersects(bounds(item("quickUndistortButton"))), "viewfinder controls overlap");
             require(!bounds(item("quickUndistortButton")).intersects(bounds(item("previewDirectionX"))), "viewfinder controls overlap direction selector");
-            require(bounds(item("mainControls")).adjusted(-1,-1,1,1).contains(bounds(item("operationBrief"))), "brief spills outside left control card");
             require(bounds(item("ninePointButton")).bottom() < bounds(item("operationBrief")).top(), "primary button overlaps operation brief");
             require(item("tcpTeachCard")->height() <= 243, "teaching card exceeds its reserved height");
             require(qAbs(bounds(item("tcpAxis0")).top() - bounds(item("tcpAxis5")).top()) < 1 &&
@@ -947,6 +1035,28 @@ SharedCollectionState {
             require(!bounds(item("saveJointAnglesButton")).intersects(bounds(item("importCoordinatesButton"))) &&
                     !bounds(item("importCoordinatesButton")).intersects(bounds(item("moveJointAnglesButton"))),
                     "joint actions overlap at supported size");
+            layoutShot(QString("nine-%1x%2").arg(size.width()).arg(size.height()));
+            if (size == QSize(2560,1506)) {
+                auto* camera = item("cameraImage");
+                const double w = camera->property("paintedWidth").toDouble();
+                const double h = camera->property("paintedHeight").toDouble();
+                require(camera->isVisible() && w >= 1534 && h >= 1158 && w <= image.width()+1 && h <= image.height()+1 &&
+                        qAbs(w - 4*h/3) < 2, "large-screen preview shrunk, stretched or cropped the 4:3 frame");
+                require(item("tcpAxis0")->property("font").value<QFont>().pixelSize() >= 26 &&
+                        item("jointAxis0")->property("font").value<QFont>().pixelSize() >= 22 &&
+                        item("jog0Plus")->width() >= 56 && item("jog0Plus")->height() >= 56 &&
+                        item("ninePointButton")->height() >= 68, "large-screen readouts and actions did not scale up");
+                const auto shutter = bounds(item("ninePointButton"));
+                click(item("singleModeButton"));
+                require(bounds(item("captureButton")) == shutter, "shutter moved in single mode");
+                layoutShot("single-2560x1506");
+                click(item("configuredModeButton"));
+                require(bounds(item("configuredCaptureButton")) == shutter &&
+                        bounds(item("configuredGrid")).bottom() <= bounds(item("saveConfiguredRaw")).top() &&
+                        bounds(item("saveConfiguredRaw")).bottom() <= shutter.top(), "configured list displaced the shutter");
+                layoutShot("configured-2560x1506");
+                click(item("ninePointModeButton"));
+            }
             editAxis(0, "123.45");
             auto* actualPose = item("actualPoseWhileEditing");
             // Showing the draft summary can require another Qt Quick polish pass.
@@ -986,6 +1096,7 @@ SharedCollectionState {
                 controller->setProperty("tcpNames", previousTcps);
                 controller->setProperty("selectedTcp", previousSelected); QTest::qWait(10);
             }
+            if (!layout.checkSettings) continue;
             click(item("settingsButton"));
             auto* leftCard = item("settingsLeftCard");
             auto* rightCard = item("settingsRightCard");
