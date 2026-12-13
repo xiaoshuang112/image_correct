@@ -360,7 +360,7 @@ ApplicationWindow {
                         }
                     }
                     Item {
-                        id: teachRail; objectName: "teachRail"; visible: root.railsVisible
+                        id: teachRail; objectName: "teachRail"; visible: teach.docked && !root.expandedPreview
                         Layout.preferredWidth: root.railWidth; Layout.fillHeight: true
                     }
                 }

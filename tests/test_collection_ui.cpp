@@ -391,6 +391,8 @@ SharedCollectionState {
         require(window != nullptr, "missing collection window");
         window->requestActivate();
         require(QTest::qWaitForWindowActive(window), "collection window did not become active");
+        // Offscreen Qt can scale down the initial window. Start the wide controls test in logical pixels.
+        window->resize(1280, 850);
         QTest::qWait(100);
         std::function<QQuickItem*(QQuickItem*, const QString&)> findVisual =
             [&](QQuickItem* parent, const QString& name) -> QQuickItem* {
@@ -982,7 +984,17 @@ SharedCollectionState {
         for (const auto& layout : layouts) {
             const auto size = layout.size;
             const bool wide = layout.wide;
-            window->resize(size); QTest::qWait(100);
+            window->resize(size);
+            // Qt can deliver the new height and width in separate frames on Windows.
+            // Wait for the outer layout before comparing any of its child rectangles.
+            require(QTest::qWaitFor([&] {
+                const int gap = window->property("gap").toInt();
+                const auto deck = bounds(teach);
+                return window->size() == size && qAbs(deck.right() + gap - size.width()) <= 1 &&
+                       qAbs(deck.bottom() + gap - size.height()) <= 1 &&
+                       (!wide || qAbs(item("cameraControls")->width() - window->property("railWidth").toInt()) <= 1);
+            }, 1500), "main layout did not settle after resizing");
+            QTest::qWait(50);
             const QRectF viewport(0,0,size.width(),size.height());
             require(wide == window->property("wideLayout").toBool(), "unexpected layout at a supported screen size");
             const auto image = bounds(imageArea);

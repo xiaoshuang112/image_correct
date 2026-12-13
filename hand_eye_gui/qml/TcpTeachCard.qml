@@ -10,7 +10,8 @@ CollectCard {
     property real uiScale: 1
     property int railGap: 14
     property int railBottomHeight: 430
-    readonly property bool docked: !!railHost
+    property Item currentRail
+    readonly property bool docked: !!currentRail
     function px(n) { return Math.round(n * uiScale) }
     readonly property int bodySize: docked ? Math.max(13, px(20)) : Theme.meta
     readonly property int titleSize: docked ? Math.max(15, px(24)) : Theme.body
@@ -132,13 +133,12 @@ CollectCard {
     onWidthChanged: if (jogHeld) stopJog()
     onYChanged: if (jogHeld) stopJog()
     onRailHostChanged: {
-        // Moving the editor between focus scopes must not release the capture shortcuts.
+        // Read focus before changing any parent. Qt can clear it during reparenting.
         const editor = [linearSpeed, angularSpeed, tcpSelector, orientation].find(function(field) {
             return field && field.activeFocus
         })
-        if (editor) Qt.callLater(function() {
-            if (card.pageVisible && card.windowReady && editor.enabled && editor.visible) editor.forceActiveFocus()
-        })
+        currentRail = railHost
+        if (editor && pageVisible && windowReady && editor.enabled) editor.forceActiveFocus()
     }
     Component.onCompleted: lastSelectedTcp = controller.selectedTcp
     Component.onDestruction: stopJog()
@@ -212,7 +212,7 @@ CollectCard {
     // The controls have a single lifetime. Resizing only changes their visual
     // parent, so drafts, speed edits and the selected tool survive a reflow.
     ColumnLayout {
-        parent: card.railHost || card.contentItem
+        parent: card.currentRail || card.contentItem
         anchors.fill: parent; spacing: card.railGap; visible: card.docked
         CollectCard {
             id: teachRail; objectName: "teachSettings"
