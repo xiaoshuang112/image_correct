@@ -15,7 +15,7 @@
 namespace collection {
 namespace {
 struct CameraOutputLayout {
-    bool saveOriginal = true;
+    bool saveOriginal;
     QString rawPath;
     QString correctedPath;
 };
@@ -28,13 +28,11 @@ QString captureStem(const QDateTime& time, const QString& pointLabel) {
 
 CameraOutputLayout prepareCameraOutputLayout(const QString& baseDir, const QString& stem,
     const std::shared_ptr<const UndistortionMaps>& undistortion, const CaptureNaming& naming) {
-    CameraOutputLayout layout;
-    layout.saveOriginal = !undistortion || naming.saveOriginal;
     const QString rawDirectory = undistortion ? QDir(baseDir).filePath("raw") : baseDir;
+    const QString suffix = QStringLiteral(".") + imageFileExtension(naming.format);
+    CameraOutputLayout layout{!undistortion || naming.saveOriginal, QDir(rawDirectory).filePath(stem + suffix), {}};
     if (layout.saveOriginal && !QDir().mkpath(rawDirectory))
         throw std::runtime_error("无法创建图片保存子目录");
-    const QString suffix = QStringLiteral(".") + imageFileExtension(naming.format);
-    layout.rawPath = QDir(rawDirectory).filePath(stem + suffix);
     if (undistortion) {
         const auto dir = prepareUndistortedDirectory(QDir(baseDir).filePath("undistorted"), undistortion->geometry());
         layout.correctedPath = QDir(dir).filePath(stem + "_undistorted" + suffix);
@@ -61,10 +59,10 @@ bool readFlangeFromFuture(std::future<std::array<double, 6>>& poseRead,
 
 QString recordCameraPoses(const QString& primaryPath, const CameraOutputLayout& layout, const double* posePtr) {
     QStringList warnings;
-    const auto recordError = saveFlangePoseRecords(primaryPath, posePtr);
+    const auto recordError = saveFlangePoseRecord(primaryPath, posePtr);
     if (!recordError.isEmpty()) warnings << recordError;
     if (layout.saveOriginal && primaryPath != layout.rawPath) {
-        const auto rawError = saveFlangePoseRecords(layout.rawPath, posePtr);
+        const auto rawError = saveFlangePoseRecord(layout.rawPath, posePtr);
         if (!rawError.isEmpty()) warnings << rawError;
     }
     return warnings.join("；");

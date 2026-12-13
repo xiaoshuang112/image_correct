@@ -6,11 +6,11 @@
 
 namespace collection {
 
-// Save a raw fused image and, when supplied, a corrected image at the supplied path.
-// Return the corrected path when enabled, otherwise the raw path. Failure
+// Save the corrected image when supplied, otherwise save the original fused image.
+// Optionally save both and return the primary image path. Failure
 // removes files created by this operation; existing files are never replaced.
 QString saveCaptureImages(const cv::Mat& raw, const cv::Mat& corrected,
-                          const QString& rawPath, const QString& correctedPath, bool saveOriginal = true);
+                          const QString& rawPath, const QString& correctedPath, bool saveOriginal = false);
 
 // Reuse only a directory with matching pixel geometry. Prepare its shared
 // record before publishing any corrected image, or throw on failure.

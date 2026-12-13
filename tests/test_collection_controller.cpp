@@ -2,6 +2,7 @@
 #include "hand_eye_gui/CameraImageProvider.hpp"
 #include "hand_eye_gui/NinePointCapture.hpp"
 #include "hand_eye_gui/config_resolver.hpp"
+#include "utils/collection_undistortion.hpp"
 #include <QApplication>
 #include <QFileDialog>
 #include <QFile>
@@ -410,6 +411,13 @@ struct CollectionControllerTestAccess {
         controller.m_outputDirectory = output;
         controller.m_exposureList = "5000,8500";
     }
+    static void enableTestCorrection(CollectionController& controller) {
+        collection::UndistortionCalibration calibration;
+        calibration.cameraMatrix = (cv::Mat_<double>(3, 3) << 30, 0, 16, 0, 30, 16, 0, 0, 1);
+        calibration.distortion = cv::Mat::zeros(1, 5, CV_64F);
+        calibration.calibratedSize = {32, 32};
+        controller.m_undistortionMaps = std::make_shared<collection::UndistortionMaps>(calibration, cv::Size(32, 32), "");
+    }
     static void verifyCaptureShutdown(const QString& output, bool duringExposure) {
         auto controller = std::make_unique<CollectionController>();
         auto camera = std::make_shared<Camera>();
@@ -520,10 +528,12 @@ struct CollectionControllerTestAccess {
         // Single-shot dual capture
         controller.capturePhoto();
         waitFor([&] { return !controller.collectionBusy(); });
+        const auto captureDay = QFileInfo(controller.lastCapturePath()).dir().absoluteFilePath("../..");
         require(controller.savedGroupCount() == 1 && controller.savedImageCount() == 2 &&
-                controller.lastCapturePath().contains("/cam1/") &&
-                controller.lastCapturePath2().contains("/cam2/"),
-                "dual single-shot did not save paired outputs");
+                controller.lastCapturePath().contains("/cam1/undistorted/") &&
+                controller.lastCapturePath2().contains("/cam2/undistorted/") &&
+                !QDir(captureDay).exists("cam1/raw") && !QDir(captureDay).exists("cam2/raw"),
+                "dual single-shot did not save only corrected outputs");
 
         // Dual configured-point capture must NOT double-count on completion
         const QString pointsFile = QDir(paramDir).filePath("move_tcp_points.json");
@@ -833,6 +843,7 @@ int main(int argc, char** argv) {
             CollectionController controller;
             const QString batchOutput = temp.path() + "/nine-point";
             CollectionControllerTestAccess::prepare(controller, batchOutput);
+            CollectionControllerTestAccess::enableTestCorrection(controller);
             for (QVariant invalid : {QVariant(), QVariant(true), QVariant("bad"), QVariant(20.01),
                                      QVariant(0.001), QVariant(std::numeric_limits<double>::quiet_NaN()),
                                      QVariant(std::numeric_limits<double>::infinity())}) {
@@ -865,10 +876,12 @@ int main(int argc, char** argv) {
             }
             require(robot.lastSpeed == controller.robotSpeedMmS(), "nine-point controller did not pass configured speed");
             QStringList records;
-            QDirIterator files(batchOutput, {"capture_*_fused.json"}, QDir::Files, QDirIterator::Subdirectories);
+            QDirIterator files(batchOutput, {"capture_*_fused_undistorted.json"}, QDir::Files, QDirIterator::Subdirectories);
             while (files.hasNext()) records << files.next();
             records.sort();
-            require(records.size() == 9, "batch did not save exactly nine per-image pose JSON files");
+            QDirIterator originals(batchOutput, {"*_fused.jpg", "*_fused.json"}, QDir::Files, QDirIterator::Subdirectories);
+            require(records.size() == 9 && !originals.hasNext(),
+                    "nine-point run did not save exactly nine corrected pose JSON files without originals");
             const auto expected = collection::ninePointTargets({100,200,300,180,0,0}, 0.1, 0.1, yaw);
             for (int point = 0; point < 9; ++point) {
                 QFile file(records[point]);

@@ -91,17 +91,15 @@ int main(int argc, char** argv) {
         // This is the same persistence function used by capturePhoto. The
         // primary image and recent thumbnail must point at corrected pixels.
         const QString rawPath = temp.filePath("capture_fused.png");
-        const auto primary = collection::saveCaptureImages(raw, corrected, rawPath, temp.filePath("capture_fused_undistorted.png"));
+        const auto primary = collection::saveCaptureImages(raw, corrected, rawPath, temp.filePath("capture_fused_undistorted.png"), true);
         require(primary == temp.filePath("capture_fused_undistorted.png"), "primary path is not corrected image");
         require(cv::norm(cv::imread(primary.toStdString()), corrected) == 0, "saved primary is not corrected");
         require(cv::norm(cv::imread(rawPath.toStdString()), original) == 0, "raw backup lost pixels");
         const double pose[] = {1, 2, 3, 4, 5, 6};
-        require(collection::saveFlangePoseRecords(primary, pose).isEmpty(), "corrected pose failed");
-        const auto initialMatrix = read(temp.filePath("T_base_flange.json"));
-        require(collection::saveFlangePoseRecords(rawPath, pose).isEmpty(), "raw pose failed");
+        require(collection::saveFlangePoseRecord(primary, pose).isEmpty(), "corrected pose failed");
+        require(collection::saveFlangePoseRecord(rawPath, pose).isEmpty(), "raw pose failed");
         require(read(temp.filePath("capture_fused.json")) == read(temp.filePath("capture_fused_undistorted.json")),
                 "raw and corrected images have different pose metadata");
-        require(read(temp.filePath("T_base_flange.json")) == initialMatrix, "paired save overwrote initial matrix");
         const auto root = temp.filePath("undistorted");
         const QDir group(collection::prepareUndistortedDirectory(root, geometry));
         const auto metadata = group.filePath("pixel_frame.json");
@@ -131,7 +129,7 @@ int main(int argc, char** argv) {
                 !legacyDir.exists("pixel_frame.json") && read(legacyDir.filePath("old.pixel_frame.json")) == initialRecord,
                 "legacy images were assigned new geometry");
         const auto savedRaw = read(rawPath), savedCorrected = read(primary);
-        rejects([&] { collection::saveCaptureImages(raw, corrected, rawPath, temp.filePath("capture_fused_undistorted.png")); });
+        rejects([&] { collection::saveCaptureImages(raw, corrected, rawPath, temp.filePath("capture_fused_undistorted.png"), true); });
         require(read(rawPath) == savedRaw && read(primary) == savedCorrected, "collision overwrote images");
         const auto offPath = temp.filePath("disabled.png");
         require(collection::saveCaptureImages(raw, {}, offPath, {}) == offPath, "disabled mode changed primary path");
@@ -143,7 +141,7 @@ int main(int argc, char** argv) {
 
         const QString pairRaw = temp.filePath("pair_raw.png");
         rejects([&] { collection::saveCaptureImages(raw, corrected, pairRaw,
-            temp.filePath("missing/corrected.png")); });
+            temp.filePath("missing/corrected.png"), true); });
         require(!QFile::exists(pairRaw), "corrected-folder failure left a partial raw image");
 
         // Legacy hand-eye results use dist_coeffs and lack identity. Accept
@@ -258,7 +256,7 @@ int main(int argc, char** argv) {
         cv::remap(squareRaw, reference, map1, map2, cv::INTER_LINEAR, cv::BORDER_CONSTANT, cv::Scalar::all(0));
         const QString squarePng = temp.filePath("square_undistorted.png");
         const QString squareRawPng = temp.filePath("square_raw.png");
-        require(collection::saveCaptureImages(squareRaw, squareMaps.apply(squareRaw), squareRawPng, squarePng) == squarePng &&
+        require(collection::saveCaptureImages(squareRaw, squareMaps.apply(squareRaw), squareRawPng, squarePng, true) == squarePng &&
                 cv::norm(cv::imread(squarePng.toStdString()), reference, cv::NORM_INF) == 0 &&
                 cv::norm(cv::imread(squareRawPng.toStdString()), squareRaw, cv::NORM_INF) == 0,
                 "saved square PNG or original differs from its reference");

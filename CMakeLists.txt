@@ -257,17 +257,15 @@ if(BUILD_TESTS)
             tests/test_collection_undistortion.cpp
             utils/collection_undistortion.cpp
             hand_eye_gui/CollectionImageRecord.cpp
-            hand_eye_gui/CollectionPoseRecord.cpp
-            utils/calib_transform.cpp)
+            hand_eye_gui/CollectionPoseRecord.cpp)
         target_include_directories(test_collection_undistortion PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
         target_link_libraries(test_collection_undistortion Qt5::Core ${OpenCV_LIBS})
         add_test(NAME collection_undistortion COMMAND test_collection_undistortion)
         add_executable(test_collection_pose_record
             tests/test_collection_pose_record.cpp
-            hand_eye_gui/CollectionPoseRecord.cpp
-            utils/calib_transform.cpp)
+            hand_eye_gui/CollectionPoseRecord.cpp)
         target_include_directories(test_collection_pose_record PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-        target_link_libraries(test_collection_pose_record Qt5::Core ${OpenCV_LIBS})
+        target_link_libraries(test_collection_pose_record Qt5::Core)
         add_test(NAME collection_pose_records COMMAND test_collection_pose_record)
         add_executable(test_collection_capture
             tests/test_collection_capture.cpp
@@ -275,8 +273,7 @@ if(BUILD_TESTS)
             hand_eye_gui/CollectionImageRecord.cpp
             hand_eye_gui/CollectionPoseRecord.cpp
             utils/collection_utils.cpp
-            utils/collection_undistortion.cpp
-            utils/calib_transform.cpp)
+            utils/collection_undistortion.cpp)
         target_include_directories(test_collection_capture PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
         target_link_libraries(test_collection_capture Qt5::Core ${OpenCV_LIBS})
         add_test(NAME collection_capture COMMAND test_collection_capture)

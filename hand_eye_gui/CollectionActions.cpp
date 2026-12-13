@@ -584,7 +584,7 @@ void CollectionController::startCapture(CaptureMode mode, double xMm, double yMm
             if (automatic) m_robotStopUnconfirmed = true;
             try {
                 if (!automatic) {
-                    const collection::CaptureNaming naming{{}, true, imageFormat};
+                    const collection::CaptureNaming naming{{}, false, imageFormat};
                     if (dual) {
                         if (!camera2) throw std::runtime_error("相机 2 未连接");
                         const auto result = collection::captureDualAndSave(
@@ -683,7 +683,7 @@ void CollectionController::startCapture(CaptureMode mode, double xMm, double yMm
                             progress(pointProgress(point) + " · 正在采集及保存");
                             const auto shotTime = QDateTime::currentDateTime();
                             const collection::CaptureNaming naming{
-                                configured ? fileLabels[point] : QString{}, !configured || saveOriginal, imageFormat};
+                                configured ? fileLabels[point] : QString{}, saveOriginal, imageFormat};
                             if (dual) {
                                 const auto result = collection::captureDualAndSave(
                                     *camera, *camera2, output, configured ? shutterTime : shotTime,

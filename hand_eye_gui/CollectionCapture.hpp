@@ -29,7 +29,7 @@ struct ExposureCameraGate {
 };
 struct CaptureNaming {
     QString pointLabel;
-    bool saveOriginal = true;
+    bool saveOriginal = false; // Also write the original when correction is enabled.
     ImageSaveFormat format = ImageSaveFormat::Jpg;
 };
 

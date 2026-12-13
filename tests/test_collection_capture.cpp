@@ -123,19 +123,12 @@ int main(int argc, char** argv) {
         const auto maps = std::make_shared<collection::UndistortionMaps>(calibration, cv::Size(32,32), "");
         const auto corrected = collection::captureAndSave(camera, temp.path(), time, {5000,8500}, maps, readPose, cancelled);
         const QDir day(QDir(temp.path()).filePath("2026-11-03"));
-        QString filename = QFileInfo(corrected.path).fileName();
-        filename.replace("_undistorted.jpg", ".jpg");
-        const QString raw = day.filePath("raw/" + filename);
         require(corrected.complete && QFileInfo(corrected.path).dir().absolutePath() == day.filePath("undistorted") &&
-                corrected.path.endsWith("_fused_undistorted.jpg") && QFileInfo::exists(raw) &&
-                record(jsonPath(raw)) == record(jsonPath(corrected.path)) &&
-                day.exists("undistorted/pixel_frame.json"),
-                "undistorted/raw pair or metadata format changed");
-        require(day.entryList({"*.jpg"}, QDir::Files).size() > 0 &&
-                !QFileInfo::exists(day.filePath(filename)) &&
-                QFileInfo::exists(day.filePath("raw/T_base_flange.json")) &&
-                QFileInfo::exists(day.filePath("undistorted/T_base_flange.json")),
-                "paired capture leaked into day root or omitted folder pose records");
+                corrected.path.endsWith("_fused_undistorted.jpg") &&
+                record(jsonPath(corrected.path))["x"].toDouble() == pose[0] &&
+                day.exists("undistorted/pixel_frame.json") && !day.exists("raw") &&
+                !day.exists("T_base_flange.json") && !day.exists("undistorted/T_base_flange.json"),
+                "default corrected capture wrote extra outputs or omitted required metadata");
         const auto configuredRoot = temp.filePath("configured");
         const auto correctedOnly = collection::captureAndSave(camera, configuredRoot, time,
             {5000,8500}, maps, readPose, cancelled, {}, {"P01", false});
@@ -162,7 +155,7 @@ int main(int argc, char** argv) {
         const QDir otherGroup = QFileInfo(switched.path).dir();
         require(switched.complete && otherGroup != group && otherGroup.dirName().startsWith("frame_") &&
                 record(otherGroup.filePath("pixel_frame.json"))["camera_serial"].toString() == "B" &&
-                QFileInfo::exists(jsonPath(switched.path)) && otherGroup.exists("T_base_flange.json"),
+                QFileInfo::exists(jsonPath(switched.path)) && !otherGroup.exists("T_base_flange.json"),
                 "changed camera reused old geometry or split pose and image");
         const auto again = collection::captureAndSave(camera, configuredRoot, time,
             {5000,8500}, otherCamera, readPose, cancelled, {}, {"P05", false});
@@ -249,6 +242,16 @@ int main(int argc, char** argv) {
         png.close();
         cam1.acquiring = {};
         cam2.acquiring = {};
+
+        const QString mixedRoot = temp.filePath("dual-mixed");
+        const auto mixed = collection::captureDualAndSave(cam1, cam2, mixedRoot, time,
+            {5000, 8500}, {6000, 9500}, maps, {}, readPose, cancelled);
+        const QDir mixedDay(QDir(mixedRoot).filePath("2026-11-03"));
+        require(mixed.complete && mixed.path1.contains("/cam1/undistorted/") &&
+                mixed.path2.contains("/cam2/") && mixed.path2.endsWith("_fused.jpg") &&
+                !mixedDay.exists("cam1/raw") && QFileInfo::exists(mixed.path2) &&
+                record(jsonPath(mixed.path1)) == record(jsonPath(mixed.path2)),
+                "corrected-only policy lost the uncorrected camera or wrote a duplicate");
 
         // Camera 2 failure rolls back/avoids saving Camera 1 half-pair
         cam2.incomplete = true;
