@@ -421,12 +421,16 @@ SharedCollectionState {
         auto setText = [&](const char* name, const QString& value) {
             item(name)->setProperty("text", value); QTest::qWait(20);
         };
-        auto screenshot = [&](const char* path) {
-            const auto result = window->contentItem()->grabToImage();
+        auto snapshot = [](QQuickItem* target) {
+            const auto result = target->grabToImage();
             require(bool(result), "screenshot could not start");
             QSignalSpy completed(result.data(), &QQuickItemGrabResult::ready);
             if (result->image().isNull()) completed.wait(2000);
-            return result->image().save(QString::fromLocal8Bit(path));
+            require(!result->image().isNull(), "screenshot was empty");
+            return result->image();
+        };
+        auto screenshot = [&](const char* path) {
+            return snapshot(window->contentItem()).save(QString::fromLocal8Bit(path));
         };
         auto layoutShot = [&](const QString& name) {
             if (argc <= 11) return;
@@ -583,6 +587,21 @@ SharedCollectionState {
         require(item("previewDirectionY")->property("choices").toList().size() == 2 && controller->property("previewPositiveY").toString() == "up", "directions not perpendicular");
         invoke("frameUpdated");
         require(item("previewDirectionGizmo")->isVisible(), "preview direction gizmo missing");
+        auto checkArrows = [&](bool down) {
+            const auto image = snapshot(item("previewDirectionGizmo"));
+            const auto center = image.rect().center();
+            const int offset = image.width() / 6;
+            const auto x = image.pixelColor(center + QPoint(offset, 0));
+            const auto y = image.pixelColor(center + QPoint(0, down ? offset : -offset));
+            require(x.red() > 160 && x.red() > x.green() && y.green() > 150 && y.green() > y.red(),
+                    "preview direction arrows missing or pointing the wrong way");
+        };
+        checkArrows(false);
+        invoke("frameCleared");
+        controller->setProperty("previewPositiveY", "down");
+        invoke("frameUpdated");
+        checkArrows(true);
+        controller->setProperty("previewPositiveY", "up");
         controller->setProperty("cameraExposureUs", 33333);
         controller->setProperty("cameraActualExposureUs", 33333); invoke("frameUpdated");
         require(text("frameMetadata").contains("33333"), "frame metadata not updated");
