@@ -68,10 +68,15 @@ void stationary(RobotHandle handle, const ControlCheck& control) {
 struct JointEnvelope {
     FlangePose minimum{}, maximum{};
     double maximumSpeedDegS = std::numeric_limits<double>::infinity();
-    void check(const FlangePose& angles) const {
+    void check(const FlangePose& angles, const char* label) const {
         for (int axis = 0; axis < ROB_AXIS_NUM; ++axis)
             if (angles[axis] < minimum[axis] || angles[axis] > maximum[axis])
-                throw std::runtime_error("当前或目标关节角超出安全限位，未下发运动");
+                throw std::runtime_error(
+                    std::string(label) + " J" + std::to_string(axis + 1) + " 关节角 " +
+                    QString::number(angles[axis], 'g', 10).toStdString() +
+                    "° 超出正常模式安全限位 [" +
+                    QString::number(minimum[axis], 'g', 10).toStdString() + ", " +
+                    QString::number(maximum[axis], 'g', 10).toStdString() + "]°，未下发运动");
     }
 };
 JointEnvelope checkJointLimits(RobotHandle handle, const FlangePose& current, const FlangePose& target,
@@ -80,29 +85,27 @@ JointEnvelope checkJointLimits(RobotHandle handle, const FlangePose& current, co
     envelope.minimum.fill(-std::numeric_limits<double>::infinity());
     envelope.maximum.fill(std::numeric_limits<double>::infinity());
     for (int axis = 0; axis < ROB_AXIS_NUM; ++axis) {
-        // SDK Copy_JointLimit indexes 0..5. No API exposes the active safety mode;
-        // require both configured envelopes so a reduced-mode transition is safe.
-        for (auto mode : {mode_Normal, mode_Reduced}) {
-            SafetyLimitsJointAngle limit{};
-            limit.minJointPosition = limit.maxJointPosition = limit.maxJointSpeed =
-                std::numeric_limits<double>::quiet_NaN();
-            const auto code = cr_cfg_safety_joint_limit_get(handle, mode, axis, &limit);
-            control("joint_limit");
-            check(code, "读取关节安全限位失败");
-            if (!std::isfinite(limit.minJointPosition) || !std::isfinite(limit.maxJointPosition) ||
-                limit.minJointPosition >= limit.maxJointPosition)
-                throw std::runtime_error("机器人关节安全限位无效，未下发运动");
-            if (checkSpeed) {
-                if (!std::isfinite(limit.maxJointSpeed) || limit.maxJointSpeed <= 0)
-                    throw std::runtime_error("机器人关节安全速度无效，未下发运动");
-                envelope.maximumSpeedDegS = std::min(envelope.maximumSpeedDegS, limit.maxJointSpeed);
-            }
-            envelope.minimum[axis] = std::max(envelope.minimum[axis], limit.minJointPosition);
-            envelope.maximum[axis] = std::min(envelope.maximum[axis], limit.maxJointPosition);
+        // SDK Copy_JointLimit indexes 0..5. Apply the configured Normal envelope
+        // for application preflight; the controller enforces its active safety settings.
+        SafetyLimitsJointAngle limit{};
+        limit.minJointPosition = limit.maxJointPosition = limit.maxJointSpeed =
+            std::numeric_limits<double>::quiet_NaN();
+        const auto code = cr_cfg_safety_joint_limit_get(handle, mode_Normal, axis, &limit);
+        control("joint_limit");
+        check(code, "读取正常模式关节安全限位失败");
+        if (!std::isfinite(limit.minJointPosition) || !std::isfinite(limit.maxJointPosition) ||
+            limit.minJointPosition >= limit.maxJointPosition)
+            throw std::runtime_error("机器人正常模式关节安全限位无效，未下发运动");
+        if (checkSpeed) {
+            if (!std::isfinite(limit.maxJointSpeed) || limit.maxJointSpeed <= 0)
+                throw std::runtime_error("机器人正常模式关节安全速度无效，未下发运动");
+            envelope.maximumSpeedDegS = std::min(envelope.maximumSpeedDegS, limit.maxJointSpeed);
         }
+        envelope.minimum[axis] = limit.minJointPosition;
+        envelope.maximum[axis] = limit.maxJointPosition;
     }
-    envelope.check(current);
-    envelope.check(target);
+    envelope.check(current, "当前");
+    envelope.check(target, "目标");
     return envelope;
 }
 bool jointAnglesAtTarget(const FlangePose& actual, const FlangePose& target, double toleranceDeg) {
@@ -330,7 +333,7 @@ void moveJointAngles(RobotHandle handle, const FlangePose& target,
     stationary(handle, control);
     const auto fresh = readJointAngles(handle);
     control("final_joints");
-    envelope.check(fresh);
+    envelope.check(fresh, "当前");
     if (!jointAnglesAtTarget(fresh, current, wait.angleToleranceDeg))
         throw std::runtime_error("机器人关节角在运动准备期间发生变化，请重新确认目标");
 

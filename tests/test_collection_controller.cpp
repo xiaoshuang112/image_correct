@@ -742,7 +742,8 @@ extern "C" CRresult cr_cfg_tcp_accord_name_get(RobotHandle, char* name, TCPMsg* 
     tcp->tcpOffset[0] = std::strcmp(name, "ToolA") == 0 ? 10 : 20;
     return sucess;
 }
-extern "C" CRresult cr_cfg_safety_joint_limit_get(RobotHandle, SafetyLimitsMode, int, SafetyLimitsJointAngle* limit) {
+extern "C" CRresult cr_cfg_safety_joint_limit_get(RobotHandle, SafetyLimitsMode mode, int, SafetyLimitsJointAngle* limit) {
+    if (mode != mode_Normal) { ++robot.unexpected; return sdkError; }
     limit->maxJointSpeed = 180;
     limit->minJointPosition = -360;
     limit->maxJointPosition = 360;
