@@ -35,7 +35,7 @@ struct Robot {
     bool badPose = false, badJoint = false, badInverse = false, badLimit = false;
     bool wrongIdentity = false, changeBeforeSend = false, changeDuringMove = false;
     bool strictTarget = true, jointMove = false, preflightMoving = false;
-    double limit = 360, reducedLimit = 360, reducedSpeed = 180;
+    double limit = 360, maxJointSpeed = 180;
     double inverseMaxX = std::numeric_limits<double>::infinity();
     double jointLimitFromX = std::numeric_limits<double>::infinity();
     double arrivalPositionError = 0, arrivalAngleError = 0, jointDrift = 0;
@@ -57,7 +57,7 @@ struct Robot {
         expectedSpeed = 10;
         issued = neverReach = alwaysMoving = fault = false;
         badPose = badJoint = badInverse = badLimit = false;
-        wrongIdentity = changeBeforeSend = changeDuringMove = false; limit = reducedLimit = 360; reducedSpeed = 180;
+        wrongIdentity = changeBeforeSend = changeDuringMove = false; limit = 360; maxJointSpeed = 180;
         strictTarget = true; jointMove = preflightMoving = false;
         lineCode = stopCode = inverseCode = limitCode = poseCode = sucess;
         sends = stops = polls = lookups = cancelOnPoll = limitReads = jointReads = 0;
@@ -144,18 +144,17 @@ extern "C" CRresult cr_kineInverse(RobotHandle, double* pose, double*, double* j
     std::copy_n(pose, ROB_AXIS_NUM, robot.ikPose.begin());
     robot.inverseTargets.push_back(robot.ikPose);
     std::copy(robot.ikJoints.begin(), robot.ikJoints.end(), joints);
-    if (pose[0] >= robot.jointLimitFromX) joints[0] = std::min(robot.limit, robot.reducedLimit) + 1;
+    if (pose[0] >= robot.jointLimitFromX) joints[0] = robot.limit + 1;
     if (robot.badInverse) joints[0] = std::numeric_limits<double>::quiet_NaN();
     return pose[0] > robot.inverseMaxX ? sdkError : robot.inverseCode;
 }
 extern "C" CRresult cr_cfg_safety_joint_limit_get(RobotHandle, SafetyLimitsMode mode, int axis, SafetyLimitsJointAngle* limit) {
     require(axis >= 0 && axis < ROB_AXIS_NUM, "SDK safety index must be zero-based");
-    require(mode == mode_Normal || mode == mode_Reduced, "invalid safety envelope");
+    require(mode == mode_Normal, "application preflight must query Normal safety envelope only");
     ++robot.limitReads;
     if (robot.limitDelayMs) std::this_thread::sleep_for(std::chrono::milliseconds(robot.limitDelayMs));
     if (robot.cancelOnLimitRead && robot.limitReads >= robot.cancelOnLimitRead) robot.cancelled = true;
-    const double bound = mode == mode_Reduced ? robot.reducedLimit : robot.limit;
-    *limit = {mode == mode_Reduced ? robot.reducedSpeed : 180, -bound, bound};
+    *limit = {robot.maxJointSpeed, -robot.limit, robot.limit};
     if (robot.badLimit) limit->minJointPosition = std::numeric_limits<double>::quiet_NaN();
     return robot.limitCode;
 }
@@ -181,7 +180,7 @@ extern "C" CRresult cr_move_joint(RobotHandle, PointControlPara command, BOOL bl
             "invalid joint command mode");
     for (int axis = 0; axis < ROB_AXIS_NUM; ++axis)
         require(command.jointpos[axis] == jointTarget[axis] && command.pose[axis] == 0 &&
-                command.speed[axis] == std::min(5.0, robot.reducedSpeed) && command.acc[axis] == 20,
+                command.speed[axis] == std::min(5.0, robot.maxJointSpeed) && command.acc[axis] == 20,
                 "incorrect joint axes, units or speed");
     robot.command = command; robot.issued = true; robot.jointMove = true; ++robot.sends;
     return robot.lineCode;
@@ -196,16 +195,16 @@ int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     try {
         moveJoints({60, 350});
-        require(robot.sends == 1 && robot.stops == 0 && robot.polls >= 4 && robot.limitReads == 12 &&
+        require(robot.sends == 1 && robot.stops == 0 && robot.polls >= 4 && robot.limitReads == 6 &&
                 robot.lookups == 0 && robot.inverseTargets.empty() && robot.actualJoints == jointTarget,
                 "joint arrival bypassed settling, used Cartesian APIs or ignored the actual angles");
-        robot.reset(); robot.reducedSpeed = 3;
+        robot.reset(); robot.maxJointSpeed = 3;
         moveJoints();
-        require(robot.command.speed[0] == 3, "joint command exceeded reduced-mode speed limit");
+        require(robot.command.speed[0] == 3, "joint command exceeded Normal-mode speed limit");
         for (int failure = 0; failure < 9; ++failure) {
             robot.reset();
             switch (failure) {
-            case 0: robot.reducedLimit = 80; break;
+            case 0: robot.limit = 80; break;
             case 1: robot.actualJoints[0] = 400; break;
             case 2: robot.badJoint = true; break;
             case 3: robot.badLimit = true; break;
@@ -213,9 +212,17 @@ int main(int argc, char** argv) {
             case 5: robot.fault = true; break;
             case 6: robot.jointDrift = 1; break;
             case 7: robot.cancelOnLimitRead = 4; break;
-            case 8: robot.reducedSpeed = std::numeric_limits<double>::quiet_NaN(); break;
+            case 8: robot.maxJointSpeed = std::numeric_limits<double>::quiet_NaN(); break;
             }
-            rejects([] { moveJoints(); });
+            const auto failureReason = rejects([] { moveJoints(); });
+            if (failure == 0)
+                require(failureReason.find("目标 J6") != std::string::npos &&
+                        failureReason.find("正常模式") != std::string::npos,
+                        "joint target limit error missing axis or Normal mode");
+            if (failure == 1)
+                require(failureReason.find("当前 J1") != std::string::npos &&
+                        failureReason.find("正常模式") != std::string::npos,
+                        "current joint limit error missing axis or Normal mode");
             require(robot.sends == 0, "unsafe joint preflight dispatched motion");
         }
         for (int failure = 0; failure < 6; ++failure) {
@@ -245,7 +252,7 @@ int main(int argc, char** argv) {
         int ticks = 0;
         robot.offset = rotatedTool;
         move({0, 300}, [&] { ++ticks; });
-        require(robot.sends == 1 && robot.stops == 0 && ticks >= 3 && robot.limitReads == 12 && robot.lookups >= 5,
+        require(robot.sends == 1 && robot.stops == 0 && ticks >= 3 && robot.limitReads == 6 && robot.lookups >= 5,
                 "manual move failed to confirm actual selected TCP and stationary state");
         require(robot.lookups == 2 + robot.polls,
                 "manual motion read extra TCP snapshots instead of reusing its own samples");
@@ -554,25 +561,37 @@ int main(int argc, char** argv) {
                 std::equal(equivalentTarget.begin(), equivalentTarget.end(), robot.command.pose) &&
                 collection::flangeAtTarget(robot.actual, equivalentTarget),
                 "complete target rejected or rewrote an equivalent axis-angle branch");
-        // IK and both normal/reduced safety envelopes apply to the complete
-        // requested destination before the single command is sent.
-        for (int failure = 0; failure < 3; ++failure) {
+        // IK and the Normal safety envelope apply to the complete requested
+        // destination before the single command is sent.
+        for (int failure = 0; failure < 2; ++failure) {
             robot.reset(); robot.strictTarget = false; robot.expectedSpeed = 100;
             if (failure == 0) robot.inverseMaxX = 129;
             else {
                 robot.ikJoints[0] = 181;
-                if (failure == 1) robot.limit = 180;
-                else robot.reducedLimit = 180;
+                robot.limit = 180;
             }
-            rejects([&] {
+            const auto failureReason = rejects([&] {
                 collection::moveSelectedTcpLinear(1, "selected-probe", thirtyMmTarget,
                     robot.cancelled, {0, 2000}, {}, 100);
             });
+            if (failure == 1)
+                require(failureReason.find("目标 J1") != std::string::npos &&
+                        failureReason.find("正常模式") != std::string::npos,
+                        "complete target limit error missing axis or Normal mode");
             require(robot.sends == 0 && robot.inverseTargets.size() == 1 &&
                     collection::flangeAtTarget(robot.inverseTargets.front(),
                         collection::tcpTargetToFlange(thirtyMmTarget, robot.offset)),
-                    "unreachable complete endpoint bypassed IK or a joint safety envelope");
+                    "unreachable complete endpoint bypassed IK or Normal joint safety envelope");
         }
+        // Angles beyond a narrower Reduced profile (e.g. ±179 deg) are allowed
+        // when inside the configured Normal envelope (±360 deg).
+        robot.reset(); robot.strictTarget = false; robot.expectedSpeed = 100;
+        robot.actualJoints[5] = 181.62;
+        robot.ikJoints[5] = 187.84;
+        collection::moveSelectedTcpLinear(1, "selected-probe", thirtyMmTarget,
+            robot.cancelled, {0, 2000}, {}, 100);
+        require(robot.sends == 1 && robot.stops == 0 && robot.limitReads == 6,
+                "valid Normal-envelope J6 angles were blocked");
         for (double residual : {-collection::positionToleranceMm, collection::positionToleranceMm}) {
             robot.reset(); robot.strictTarget = false; robot.expectedSpeed = 100;
             robot.arrivalPositionError = residual;
