@@ -996,7 +996,7 @@ SharedCollectionState {
 
         struct LayoutCase { QSize size; bool wide; bool checkSettings = false; };
         const LayoutCase layouts[]{
-            {{2560,1506}, true}, {{1920,1080}, true}, {{1366,768}, true}, {{1280,720}, true},
+            {{2560,1506}, true, true}, {{1920,1080}, true, true}, {{1366,768}, true}, {{1280,720}, true, true},
             {{1260,720}, true}, {{1280,719}, false}, {{1280,1080}, false},
             {{1280,850}, true, true}, {{1280,800}, true, true}, {{1024,740}, false, true}, {{760,600}, false, true}
         };
@@ -1156,11 +1156,22 @@ SharedCollectionState {
                 require(firstFrameGeometry->at(0) == bounds(leftCard) && firstFrameGeometry->at(1) == bounds(rightCard),
                         "settings cards changed geometry after their first rendered frame");
                 require(viewport.contains(bounds(item("saveSettingsButton"))) && viewport.contains(bounds(item("settingsFooter"))), "settings footer clipped");
+                const auto tabs = bounds(item("settingsTab0")).united(bounds(item("settingsTab2")));
+                require(qAbs(tabs.center().x() - viewport.center().x()) <= 1 &&
+                        bounds(item("settingsBackButton")).right() < tabs.left(), "settings tabs are off-center or overlap navigation");
                 require(qAbs(leftCard->height() - rightCard->height()) < 1 && qAbs(leftCard->y() - rightCard->y()) < 1,
                         "settings cards are not equal height and aligned");
                 require(qAbs(leftCard->height() - settledCardHeight) < 1, "settings tab changed the shared card height");
                 const auto cards = bounds(leftCard).united(bounds(rightCard));
                 const auto content = bounds(cardPair->parentItem());
+                if (size.width() >= 1920) {
+                    require(cards.width() >= size.width() * 0.78 && cards.height() >= size.height() * 0.48 &&
+                            bounds(item("settingsScroll")).contains(cards), "large settings cards too small or clipped");
+                    const auto field = item(tab == 0 ? "robotSpeedInput" : tab == 1 ? "exposureInput" : "imageSaveFormatSelector");
+                    require(field->height() >= 54 && field->property("font").value<QFont>().pixelSize() >= 18 &&
+                            item("saveSettingsButton")->height() >= 48, "settings controls did not grow with their cards");
+                }
+                layoutShot(QString("settings-%1-%2x%3").arg(tab).arg(size.width()).arg(size.height()));
                 require(qAbs(cards.center().x() - content.center().x()) <= 1 && qAbs(cards.center().y() - content.center().y()) <= 1,
                         "settings cards are not centered in their scrolling content");
                 require(bounds(leftCard).right() < bounds(rightCard).left(), "settings cards overlap");

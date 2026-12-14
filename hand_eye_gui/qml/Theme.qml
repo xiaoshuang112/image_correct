@@ -45,6 +45,4 @@ QtObject {
     readonly property int radiusSmall: 6
     readonly property int controlHeight: 40
     readonly property int padding: 18
-    readonly property int pageContentWidth: 1120
-    readonly property int pageCardMinHeight: 340
 }

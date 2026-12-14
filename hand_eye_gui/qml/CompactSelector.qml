@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15
 import "."
 ComboBox {
     id: control
+    property int optionHeight: 30
     implicitHeight: 30; implicitWidth: 100
     opacity: enabled ? 1 : 0.42
     font.family: Theme.sans; font.pixelSize: Theme.meta
@@ -10,7 +11,7 @@ ComboBox {
     indicator: Text { x: control.width - width - 6; anchors.verticalCenter: parent.verticalCenter; text: "⌄"; font.pixelSize: 14; color: Theme.ink2 }
     background: Rectangle { color: Theme.surfaceAlt; radius: Theme.radiusControl; border.width: 1; border.color: control.activeFocus ? Theme.accent : Theme.hairline }
     delegate: ItemDelegate {
-        width: control.width; implicitHeight: 30; highlighted: control.highlightedIndex === index
+        width: control.width; implicitHeight: control.optionHeight; highlighted: control.highlightedIndex === index
         contentItem: Text { text: modelData; font: control.font; color: Theme.ink; verticalAlignment: Text.AlignVCenter }
         background: Rectangle { color: highlighted ? Theme.raisedHover : Theme.surface; radius: 4 }
     }
