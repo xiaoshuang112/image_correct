@@ -101,6 +101,11 @@ import QtQuick 2.15
 import CollectTest 1.0
 SharedCollectionState {
     id: mockController
+    property var metering: ({})
+    property int meteringLightCamera: 0
+    property int meteringCalls: 0
+    property int scanRange: -1
+    function startMetering(light,down,up,approved,r1,r2) { meteringCalls++; scanRange = down+up }
     property bool cameraOpened: false
     property bool camera2Opened: false
     property bool dualCameraMode: false
@@ -472,6 +477,24 @@ SharedCollectionState {
         click(item("connectRobotButton"));
         require(item("captureButton")->isEnabled(), "camera connect did not start preview");
         require(controller->property("previewVisible").toBool(), "main page did not enable preview processing");
+        click(item("meteringButton"));
+        require(!item("meteringScan")->property("checked").toBool(), "motion enabled by default");
+        click(item("meteringScan"));
+        require(!item("meteringStart")->isEnabled(), "height search does not require field check");
+        layoutShot("metering-preflight");
+        click(item("meteringApproved"));
+        click(item("meteringStart"));
+        require(controller->property("scanRange").toInt()==60,"expected +/-30 mm");
+        click(item("meteringButton"));
+        click(item("meteringStart"));
+        require(controller->property("scanRange").toInt()==0,"motion approval leaked between sessions");
+        QVariantMap eye{{"before",""},{"after",""},{"us",12000},{"gain",3.02},{"score",.90}};
+        controller->setProperty("metering",QVariantMap{{"review",true},{"eyes",QVariantList{eye,eye}},
+            {"height",205.8},{"offset",15},{"pulse",490},{"source",1}});
+        QTest::qWait(30);
+        layoutShot("metering-review");
+        controller->setProperty("metering",QVariantMap{});
+        QTest::qWait(30);
         const auto normalStatusColor = item("globalStatus")->property("color").value<QColor>();
         const auto previousStatus = controller->property("statusMessage");
         controller->setProperty("motionFault", true);
@@ -911,14 +934,23 @@ SharedCollectionState {
                 "connected dual mode did not lock mode switch or become ready");
         require(item("previewCam1Button")->isVisible() && item("previewCam2Button")->isVisible(),
                 "dual preview switcher buttons hidden");
-        require(text("frameMetadata").contains("相机 1") && item("previewDirectionGizmo")->isVisible() &&
-                item("crosshairToggle")->isEnabled() && window->property("crosshairVisibleOnPreview").toBool(),
+        auto* crosshairToggleItem = item("crosshairToggle");
+        auto* crosshair = item("previewCrosshair");
+        const auto checkCrosshair = [&](bool shown) {
+            return crosshairToggleItem->isEnabled() && crosshairToggleItem->property("checked").toBool() == shown &&
+                   crosshair->isVisible() == shown && bounds(crosshair) == bounds(imageArea);
+        };
+        require(text("frameMetadata").contains("相机 1") && item("previewDirectionGizmo")->isVisible() && checkCrosshair(true),
                 "cam1 dual preview missing label, direction gizmo, or active crosshair switch");
         click(item("previewCam2Button"));
         require(controller->property("activePreviewCamera").toInt() == 2 &&
                 text("frameMetadata").contains("相机 2") && !item("previewDirectionGizmo")->isVisible() &&
-                !item("crosshairToggle")->isEnabled() && !window->property("crosshairVisibleOnPreview").toBool(),
-                "switching to cam2 left crosshair switch active or cam1 gizmo visible");
+                checkCrosshair(true), "cam2 missing crosshair or showing cam1 direction gizmo");
+        invoke("frameCleared");
+        require(!crosshair->isVisible() && crosshairToggleItem->property("checked").toBool(),
+                "clearing cam2 frame should hide the overlay without changing the switch");
+        invoke("frameUpdated");
+        require(checkCrosshair(true), "cam2 crosshair did not return with the frame");
         const auto originalArea = bounds(imageArea);
         click(item("expandPreview"));
         require(QTest::qWaitFor([&] {
@@ -926,25 +958,30 @@ SharedCollectionState {
                    bounds(imageArea).width() > originalArea.width() && item("previewCam2Button")->isVisible();
         }, 1000), "expanding the dual preview left side controls over the image");
         layoutShot("dual-expanded");
+        require(checkCrosshair(true), "expanded cam2 preview lost its crosshair");
+        click(crosshairToggleItem);
+        require(checkCrosshair(false), "cam2 crosshair did not turn off");
         click(item("previewCam1Button"));
-        require(controller->property("activePreviewCamera").toInt() == 1, "expanded camera selector inactive");
+        require(controller->property("activePreviewCamera").toInt() == 1 && checkCrosshair(true),
+                "turning off cam2 crosshair affected cam1");
         click(item("previewCam2Button"));
         click(item("expandPreview"));
         require(QTest::qWaitFor([&] {
             return bounds(imageArea) == originalArea && item("tcpSelector")->isVisible() &&
-                   controller->property("activePreviewCamera").toInt() == 2 && !item("crosshairToggle")->isEnabled();
+                   controller->property("activePreviewCamera").toInt() == 2 && checkCrosshair(false);
         }, 1000), "restoring the layout changed the camera or crosshair state");
-        auto* crosshairToggleItem = item("crosshairToggle");
+        click(crosshairToggleItem);
+        require(checkCrosshair(true), "cam2 crosshair did not turn back on");
         QTest::mouseMove(window, crosshairToggleItem->mapToScene(QPointF(crosshairToggleItem->width() / 2, crosshairToggleItem->height() / 2)).toPoint());
         QTest::qWait(20);
         require(item("crosshairControl")->isEnabled() && item("crosshairControl")->property("hoveredForTooltip").toBool(),
-                "disabled cam2 crosshair switch did not trigger hover tooltip");
+                "cam2 crosshair switch did not trigger hover tooltip");
         QTest::mouseMove(window, QPoint(1, 1)); QTest::qWait(10);
         window->contentItem()->forceActiveFocus();
         QTest::keyClick(window, Qt::Key_Tab); QTest::qWait(20);
         require(controller->property("activePreviewCamera").toInt() == 1 &&
                 text("frameMetadata").contains("相机 1") && item("previewDirectionGizmo")->isVisible() &&
-                item("crosshairToggle")->isEnabled() && window->property("crosshairVisibleOnPreview").toBool(),
+                checkCrosshair(true),
                 "Tab shortcut did not restore cam1 crosshair switch and gizmo");
         click(item("settingsButton"));
         click(item("settingsTab0"));

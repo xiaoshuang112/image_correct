@@ -32,7 +32,6 @@ ApplicationWindow {
         return Math.round(Math.max(240, 370 * uiScale, Math.min(spare / 2, width * 0.22, 540 * uiScale)))
     }
     property string captureMode: "single"
-    property bool showCrosshair: true
     readonly property bool ninePointMode: captureMode === "nine"
     readonly property bool configuredPointMode: captureMode === "configured"
     readonly property bool dualMode: controller.dualCameraMode
@@ -47,15 +46,16 @@ ApplicationWindow {
     readonly property bool compact: width < 960 || height < 680
     readonly property bool tcpReady: controller.robotConnected && controller.selectedTcp !== ""
     readonly property bool editing: activeFocusItem !== null && (activeFocusItem.cursorPosition !== undefined || activeFocusItem.hasOwnProperty("currentIndex"))
-    readonly property bool shortcutReady: page === "main" && ready && captureMode === "single" && !editing && !poseEditorOpen && !teach.choosing && !teach.jointTargetPending && !teach.targetDraft && !teach.jogHeld && !teach.tcpSelectorActive
-    readonly property bool switchShortcutReady: page === "main" && dualMode && !editing && !poseEditorOpen && !teach.choosing && !teach.jointTargetPending && !teach.targetDraft && !teach.jogHeld && !teach.tcpSelectorActive
+    readonly property bool shortcutReady: !meter.visible && page === "main" && ready && captureMode === "single" && !editing && !poseEditorOpen && !teach.choosing && !teach.jointTargetPending && !teach.targetDraft && !teach.jogHeld && !teach.tcpSelectorActive
+    readonly property bool switchShortcutReady: !meter.visible && !meterStage && page === "main" && dualMode && !editing && !poseEditorOpen && !teach.choosing && !teach.jointTargetPending && !teach.targetDraft && !teach.jogHeld && !teach.tcpSelectorActive
     readonly property bool activeUndistortEnabled: (dualMode && activeCam === 2) ? controller.undistortion2Enabled : controller.undistortionEnabled
     readonly property bool activeUndistortReady: (dualMode && activeCam === 2)
         ? (controller.camera2Opened && (controller.undistortion2Ready || controller.undistortion2Enabled))
         : (controller.cameraOpened && (controller.undistortionReady || controller.undistortionEnabled))
     readonly property string activeUndistortStatus: (dualMode && activeCam === 2) ? controller.undistortion2Status : controller.undistortionStatus
-    readonly property bool crosshairSupported: !root.dualMode || root.activeCam === 1
-    readonly property bool crosshairVisibleOnPreview: root.showCrosshair && root.crosshairSupported
+    property bool showCrosshair1: true
+    property bool showCrosshair2: true
+    readonly property bool showCrosshair: activeCam === 2 ? showCrosshair2 : showCrosshair1
     // A finished plan should not mark a different capture mode as completed.
     readonly property string reportedProgress: controller.ninePointProgress || ""
     property string progressText: ""
@@ -95,6 +95,12 @@ ApplicationWindow {
     property bool historyReady: false
     readonly property bool interactionLocked: busy || teach.jogHeld || teach.choosing
     onBusyChanged: if (busy) expandedPreview = false
+    readonly property string meterStage: (controller.metering || {}).stage || ""
+    function toggleCrosshair() {
+        if (activeCam === 2) showCrosshair2 = !showCrosshair2
+        else showCrosshair1 = !showCrosshair1
+    }
+    function showMetering() { meter.prepare() }
     function takePhoto() { if (ready && page === "main" && !teach.jogHeld) controller.capturePhoto() }
     function syncHistory() {
         var count = controller.savedImageCount
@@ -320,11 +326,20 @@ ApplicationWindow {
                             color: Theme.viewfinder; clip: true
                             property int seenCount: root.seenCount
                             Image { id: cameraImage; objectName: "cameraImage"; anchors.fill: parent; fillMode: Image.PreserveAspectFit; cache: false; asynchronous: false; visible: root.hasFrame }
-                            // Toggleable Crosshair (only on Cam 1 in dual mode)
-                            Rectangle { visible: root.hasFrame && root.crosshairVisibleOnPreview; anchors.verticalCenter: parent.verticalCenter; width: parent.width; height: 1; color: "#28FFFFFF" }
-                            Rectangle { visible: root.hasFrame && root.crosshairVisibleOnPreview; anchors.horizontalCenter: parent.horizontalCenter; height: parent.height; width: 1; color: "#28FFFFFF" }
-                            Rectangle { visible: root.hasFrame && root.crosshairVisibleOnPreview; anchors.centerIn: parent; width: 120; height: 3; color: Theme.danger; opacity: 0.85 }
-                            Rectangle { visible: root.hasFrame && root.crosshairVisibleOnPreview; anchors.centerIn: parent; width: 3; height: 120; color: Theme.danger; opacity: 0.85 }
+                            Rectangle {
+                                visible: root.meterStage !== ""
+                                anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: 8
+                                width: Math.min(parent.width-8,stageText.implicitWidth+24); height: 32; radius: 6; color: Theme.chip
+                                HmiText { id: stageText; anchors.centerIn: parent; width: parent.width-16; horizontalAlignment: Text.AlignHCenter; text: root.meterStage; wrapMode: Text.NoWrap; font.pixelSize: Theme.meta; color: Theme.white; elide: Text.ElideRight }
+                            }
+                            Item {
+                                objectName: "previewCrosshair"; anchors.fill: parent
+                                visible: root.hasFrame && root.showCrosshair
+                                Rectangle { anchors.verticalCenter: parent.verticalCenter; width: parent.width; height: 1; color: "#28FFFFFF" }
+                                Rectangle { anchors.horizontalCenter: parent.horizontalCenter; height: parent.height; width: 1; color: "#28FFFFFF" }
+                                Rectangle { anchors.centerIn: parent; width: 120; height: 3; color: Theme.danger; opacity: 0.85 }
+                                Rectangle { anchors.centerIn: parent; width: 3; height: 120; color: Theme.danger; opacity: 0.85 }
+                            }
                             // Centered Empty State Prompt
                             Column {
                                 visible: !root.hasFrame
@@ -379,6 +394,7 @@ ApplicationWindow {
         }
     }
 
+    MeteringDialog { id: meter; host: root; preview: cameraImage }
     // ==================== SETTINGS PAGE ====================
     SettingsPage { id: settings; objectName: "settingsPage"; anchors.fill: parent; visible: root.page === "settings"; controller: root.controller; locked: root.busy; onLeave: root.page = "main" }
 

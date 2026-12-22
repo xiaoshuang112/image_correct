@@ -6,6 +6,8 @@
 namespace collection {
 
 // Validates an already-read snapshot without performing additional SDK reads.
+void checkHeightTargets(RobotHandle handle, const FlangePose& origin, int down, int up,
+                        const std::atomic<bool>& cancelled);
 enum class LinearFrame { Tcp, Flange };
 using TcpPoseCheck = std::function<void(const TcpPose&)>;
 

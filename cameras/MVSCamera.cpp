@@ -870,3 +870,109 @@ std::vector<cv::Mat> MVSCamera::captureMultiExposureImages(const std::vector<int
     }
     return images;
 }
+
+namespace {
+void requireNode(int code, const char* node) {
+    if (code != MV_OK)
+        throw std::runtime_error(std::string("测光读写失败 ") + node + " (" + std::to_string(code) + ")");
+}
+
+unsigned readEnum(void* h, const char* key) {
+    MVCC_ENUMVALUE value{};
+    requireNode(MV_CC_GetEnumValue(h, key, &value), key);
+    return value.nCurValue;
+}
+
+// Never switch an unknown I/O line from its installed role to an output.
+int withLightLine(void* h, int duration) {
+    if (readEnum(h, "TriggerMode") != MV_TRIGGER_MODE_OFF) throw std::runtime_error("光源要求相机连续模式");
+    const auto selector = readEnum(h, "LineSelector");
+    requireNode(MV_CC_SetEnumValueByString(h, "LineSelector", "Line2"), "LineSelector");
+    int result = 0;
+    try {
+        auto verify = [&](const char* key, const char* expected) {
+            MVCC_ENUMENTRY entry{};
+            entry.nValue = readEnum(h, key);
+            requireNode(MV_CC_GetEnumEntrySymbolic(h, key, &entry), key);
+            if (std::strcmp(entry.chSymbolic, expected))
+                throw std::runtime_error("请先将光源所在相机 Line2 配置为 Strobe / TimerActive");
+        };
+        verify("LineMode", "Strobe");
+        verify("LineSource", "TimerActive");
+        auto read = [&](const char* key) {
+            MVCC_INTVALUE_EX v{};
+            requireNode(MV_CC_GetIntValueEx(h, key, &v), key);
+            return v;
+        };
+        auto enabled = [&] {
+            bool on = false;
+            requireNode(MV_CC_GetBoolValue(h, "StrobeEnable", &on), "StrobeEnable");
+            return on;
+        };
+        const auto width = read("StrobeLineDuration"), delay = read("StrobeLineDelay");
+        if (duration < 0) {
+            if (!enabled() || width.nCurValue < 1 || width.nCurValue > 490 ||
+                delay.nCurValue != 500 - width.nCurValue)
+                throw std::runtime_error("请先开启 500 μs 周期光源，或选择保持光源");
+            result = int(width.nCurValue);
+        } else {
+            auto valid = [](const MVCC_INTVALUE_EX& v, int n) {
+                return v.nInc > 0 && n >= v.nMin && n <= v.nMax && (n - v.nMin) % v.nInc == 0;
+            };
+            if (duration < 1 || duration > 490 || !valid(width, duration) || !valid(delay, 500 - duration))
+                throw std::runtime_error("光源脉宽超出范围或不符合步进");
+            requireNode(MV_CC_SetBoolValue(h, "StrobeEnable", false), "StrobeEnable");
+            for (const auto key : {"StrobeLineDuration", "StrobeLineDelay"}) {
+                const int n = std::strcmp(key, "StrobeLineDuration") ? 500 - duration : duration;
+                requireNode(MV_CC_SetIntValueEx(h, key, n), key);
+                if (read(key).nCurValue != n) throw std::runtime_error("光源时序回读不一致");
+            }
+            requireNode(MV_CC_SetBoolValue(h, "StrobeEnable", true), "StrobeEnable");
+            if (!enabled()) throw std::runtime_error("光源未开启");
+            requireNode(MV_CC_SetCommandValue(h, "LineTriggerSoftware"), "LineTriggerSoftware");
+        }
+    } catch (...) {
+        requireNode(MV_CC_SetEnumValue(h, "LineSelector", selector), "恢复 LineSelector");
+        throw;
+    }
+    requireNode(MV_CC_SetEnumValue(h, "LineSelector", selector), "恢复 LineSelector");
+    return result;
+}
+} // namespace
+
+int MVSCamera::lightPulse() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_isOpened) throw std::runtime_error("光源相机已断开");
+    return withLightLine(m_handle, -1);
+}
+
+void MVSCamera::setLightPulse(int durationUs) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_isOpened) throw std::runtime_error("光源相机已断开");
+    withLightLine(m_handle, durationUs);
+}
+
+MeteringState MVSCamera::meteringState() {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_isOpened || readEnum(m_handle, "ExposureAuto") || readEnum(m_handle, "GainAuto"))
+        throw std::runtime_error("测光要求手动曝光、手动增益");
+    MVCC_FLOATVALUE e{}, g{};
+    requireNode(MV_CC_GetFloatValue(m_handle, "ExposureTime", &e), "ExposureTime");
+    requireNode(MV_CC_GetFloatValue(m_handle, "Gain", &g), "Gain");
+    return {e.fCurValue, g.fCurValue, e.fMin, e.fMax, g.fMin, g.fMax};
+}
+
+void MVSCamera::setMetering(double us, double gain) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    const auto old = meteringState();
+    if (!(us >= old.minExposure && us <= old.maxExposure && gain >= old.minGain && gain <= old.maxGain))
+        throw std::runtime_error("曝光或增益超出设备范围");
+    if (old.exposure != us) requireNode(MV_CC_SetFloatValue(m_handle, "ExposureTime", float(us)), "ExposureTime");
+    if (old.gain != gain) requireNode(MV_CC_SetFloatValue(m_handle, "Gain", float(gain)), "Gain");
+    auto actual = meteringState();
+    if (!(std::abs(actual.exposure - us) <= std::max(2., us * .01) && std::abs(actual.gain - gain) <= .15))
+        throw std::runtime_error("曝光或增益回读不一致");
+    m_exposureUs = int(std::round(actual.exposure));
+    m_gain = float(actual.gain);
+    requireNode(MV_CC_ClearImageBuffer(m_handle), "ClearImageBuffer");
+}

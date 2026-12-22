@@ -24,6 +24,10 @@ public:
     int getColorExposureTime() override;
     bool setAutoExposure(bool enable) override;
     bool getAutoExposure() override;
+    MeteringState meteringState() override;
+    void setMetering(double us, double gain) override;
+    int lightPulse() override;
+    void setLightPulse(int durationUs) override;
     bool getExposureRange(int& minUs, int& maxUs) override;
 
     std::vector<cv::Mat> captureMultiExposureImages(const std::vector<int>& exposureValuesUs) override;

@@ -219,6 +219,7 @@ void CollectionController::setDualCameraMode(bool enabled)
 
 void CollectionController::setActivePreviewCamera(int channel)
 {
+    if (!m_metering.isEmpty()) return;
     const int normalized = (channel == 2) ? 2 : 1;
     if (!m_dualCameraMode) return;
     if (m_activePreviewCamera == normalized) return;
@@ -337,6 +338,10 @@ void CollectionController::loadConfigYaml()
     camera2Defaults.exposure_us = m_camera2ExposureUs;
     camera2Defaults.gain = m_camera2Gain;
     const auto camera2 = config_resolver::resolveCamera2Config(fs, camera2Defaults);
+    if (fs["metering_light_serial"].isString() && fs["metering_light_us"].isInt()) {
+        m_lightSerial = QString::fromStdString(fs["metering_light_serial"].string());
+        m_lightPulse = int(fs["metering_light_us"]);
+    }
     fs.release();
 
     m_robotIp = QString::fromStdString(collectionConfig.robot_ip);
@@ -520,6 +525,7 @@ void CollectionController::openCamera()
             emit cameraOpenedChanged();
             applyAudit(*m_camera, false);
             setStatus("相机已打开");
+            applySavedLight();
             APP_LOG_EVENT_INFO("camera", "camera_open", "success",
                 {{"elapsed_ms", QString::number(timer.elapsed())}, {"opened", "true"}});
         } catch (const std::exception& e) {
@@ -595,6 +601,7 @@ void CollectionController::openCamera()
         }
         setCamera2Status("相机 2 已连接，等待首帧探活");
         setStatus("双相机已打开");
+        applySavedLight();
         updateDualCameraReady();
         APP_LOG_EVENT_INFO("camera", "camera_open", "dual_success",
             {{"elapsed_ms", QString::number(timer.elapsed())},

@@ -4,9 +4,15 @@
 #include <opencv2/opencv.hpp>
 #include <string>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 #include "CameraConfig.hpp"
 #include "utils/pixel_projection.hpp"
+
+struct MeteringState {
+    double exposure, gain;
+    double minExposure, maxExposure, minGain, maxGain;
+};
 
 struct CameraDeviceAuditInfo {
     std::string serial;
@@ -113,6 +119,12 @@ public:
      * @return true 获取成功
      */
     virtual bool getExposureRange(int& minUs, int& maxUs) = 0;
+
+    // Manual mode only. Changes must be verified against the device.
+    virtual MeteringState meteringState() { throw std::runtime_error("相机不支持测光"); }
+    virtual void setMetering(double, double) { throw std::runtime_error("相机不支持测光"); }
+    virtual int lightPulse() { throw std::runtime_error("相机不支持光源控制"); }
+    virtual void setLightPulse(int) { throw std::runtime_error("相机不支持光源控制"); }
 
     // ========== 多曝光采集接口 ==========
     

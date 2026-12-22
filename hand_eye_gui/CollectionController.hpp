@@ -76,6 +76,8 @@ class CollectionController : public QObject
     Q_PROPERTY(bool previewVisible READ previewVisible WRITE setPreviewVisible NOTIFY previewVisibleChanged)
     Q_PROPERTY(QSize previewDisplaySize READ previewDisplaySize WRITE setPreviewDisplaySize NOTIFY previewDisplaySizeChanged)
     Q_PROPERTY(QString statusMessage  READ statusMessage  NOTIFY statusMessageChanged)
+    Q_PROPERTY(int meteringLightCamera READ meteringLightCamera NOTIFY collectionChanged)
+    Q_PROPERTY(QVariantMap metering READ metering NOTIFY collectionChanged)
     Q_PROPERTY(bool collectionBusy READ collectionBusy NOTIFY collectionChanged)
     Q_PROPERTY(bool settingsSaving READ settingsSaving NOTIFY collectionChanged)
     Q_PROPERTY(bool coordinatesImporting READ coordinatesImporting NOTIFY collectionChanged)
@@ -128,6 +130,10 @@ public:
 
     /// 必须在 QML 引擎初始化后调用：设置 imageProvider 并完成路径初始化
     void init(CameraImageProvider* provider);
+    int meteringLightCamera() const;
+    QVariantMap metering() const { return m_metering; }
+    Q_INVOKABLE void startMetering(int lightCamera, int down, int up, bool approved, QRectF roi1, QRectF roi2);
+    Q_INVOKABLE void acceptMetering(bool save);
     bool collectionBusy() const { return m_collectionBusy; }
     bool settingsSaving() const { return m_settingsSaving; }
     bool coordinatesImporting() const { return m_coordinatesImporting; }
@@ -496,6 +502,11 @@ private:
     // 路径
     std::string m_appPath;
     std::string m_paramPath;
+    void applySavedLight();
+    QString m_lightSerial;
+    int m_lightPulse = 0;
+    QVariantMap m_metering;
+    std::atomic<int> m_meteringDecision{0};
     bool m_collectionBusy = false;
     bool m_settingsSaving = false;
     bool m_coordinatesImporting = false;

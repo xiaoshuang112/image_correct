@@ -3,6 +3,7 @@
         <file>qml/Collection.qml</file>
         <file>qml/CaptureControls.qml</file>
         <file>qml/CameraControls.qml</file>
+        <file>qml/MeteringDialog.qml</file>
         <file>qml/ConfiguredPointPreview.qml</file>
         <file>qml/HmiText.qml</file>
         <file>qml/TcpSelector.qml</file>

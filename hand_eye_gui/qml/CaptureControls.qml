@@ -66,12 +66,19 @@ CollectCard {
     ColumnLayout {
         anchors.fill: parent; spacing: 0
         RowLayout {
-            visible: !card.tight || root.captureMode === "single"
+            visible: true
             Layout.fillWidth: true; Layout.bottomMargin: card.gap
             spacing: card.px(12)
             CollectIcon { glyph: "iris"; ink: Theme.accent; implicitWidth: card.px(28, 18); implicitHeight: implicitWidth }
             HmiText { text: "采集控制"; color: Theme.ink; font.pixelSize: card.px(24, 15); font.weight: Font.DemiBold; Layout.fillWidth: true }
+            CollectButton {
+                objectName: "meteringButton"; small: true; text: "一键测光"
+                implicitHeight: card.px(48,28); font.pixelSize: card.body; leftPadding: 6; rightPadding: 6
+                enabled: root.ready && root.hasFrame && !root.interactionLocked && !teach.targetDraft && !teach.jointTargetPending
+                onClicked: root.showMetering()
+            }
             Rectangle {
+                visible: card.width >= 300
                 implicitWidth: formatText.implicitWidth + 14; implicitHeight: formatText.implicitHeight + 6
                 radius: Theme.radiusSmall; color: Theme.raised
                 HmiText { id: formatText; anchors.centerIn: parent; text: root.controller.imageSaveFormat.toUpperCase(); font.family: Theme.mono; font.pixelSize: card.meta }
@@ -270,7 +277,7 @@ CollectCard {
             objectName: root.busy ? "stopButton" : root.ninePointMode ? "ninePointButton" : root.configuredPointMode ? "configuredCaptureButton" : "captureButton"
             Layout.fillWidth: true; Layout.preferredHeight: card.px(74, 42)
             font.pixelSize: card.px(24, Theme.body)
-            text: root.busy ? (root.controller.motionFault ? "重试停止" : "停止采集")
+            text: root.busy ? (root.controller.motionFault ? "重试停止" : root.meterStage ? "停止测光" : "停止采集")
                   : root.ninePointMode ? (root.dualMode ? "开始双相机九点" : "开始九点采集")
                   : root.configuredPointMode && configuredPreview.changed ? "确认并开始采图"
                   : root.configuredPointMode ? (root.dualMode ? "开始双相机按配置" : "开始按配置采图")
@@ -305,7 +312,7 @@ CollectCard {
             HmiText {
                 objectName: "ninePointProgress"; Layout.fillWidth: true; Layout.minimumWidth: 0
                 text: root.controller.motionFault ? "等待停止确认" : root.controller.manualMoveActive ? root.controller.manualMoveProgress
-                    : root.progressText || (root.captureMode === "single" ? "拍照时同步记录法兰位姿" : "机械臂将自动移动，完成后回到基准位")
+                    : root.meterStage || root.progressText || (root.captureMode === "single" ? "拍照时同步记录法兰位姿" : "机械臂将自动移动，完成后回到基准位")
                 font.pixelSize: card.meta; color: root.controller.motionFault ? Theme.danger : Theme.ink2
                 horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; wrapMode: Text.NoWrap
                 HoverHandler { id: progressHover }

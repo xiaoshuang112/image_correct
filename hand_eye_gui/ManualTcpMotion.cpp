@@ -198,6 +198,29 @@ void waitSelected(RobotHandle handle, const QString& name, const FlangePose& off
 }
 } // namespace
 
+void checkHeightTargets(RobotHandle handle, const FlangePose& origin, int down, int up,
+                        const std::atomic<bool>& cancelled) {
+    if (down < 0 || up < 0 || down > 30 || up > 30) throw std::runtime_error("测光高度越界");
+    const auto reference = readJointAngles(handle);
+    const auto limits =
+        checkJointLimits(handle, reference, reference, [&](const char*) { cancellation(cancelled); });
+    for (int dz = -down; dz <= up; ++dz) {
+        cancellation(cancelled);
+        auto pose = origin, seed = reference;
+        pose[2] += dz;
+        finite(pose);
+        FlangePose joints;
+        joints.fill(std::numeric_limits<double>::quiet_NaN());
+        check(cr_kineInverse(handle, pose.data(), seed.data(), joints.data()), "测光高度逆解失败");
+        finite(joints);
+        limits.check(joints, "测光目标");
+        for (int axis = 0; axis < ROB_AXIS_NUM; ++axis) {
+            auto delta = joints[axis] - reference[axis];
+            if (axis == 5) delta = std::remainder(delta, 360.);
+            if (std::abs(delta) > 30) throw std::runtime_error("测光关节变化超过 30°");
+        }
+    }
+}
 FlangePose tcpTargetToFlange(const FlangePose& target, const FlangePose& toolOffset) {
     finite(target);
     finite(toolOffset);

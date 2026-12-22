@@ -18,6 +18,8 @@ set(GUI_SRCS
     ${CMAKE_CURRENT_SOURCE_DIR}/CollectionController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/CollectionActions.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/CollectionSettings.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/AutoMetering.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/CollectionMetering.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/CollectionRobot.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/CollectionTeach.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/TeachMotion.cpp
@@ -170,6 +172,7 @@ if(BUILD_TESTS)
         ${CMAKE_SOURCE_DIR}/tests/test_collection_controller.cpp
         ${CMAKE_SOURCE_DIR}/tests/test_collection_settings.cpp)
     target_link_libraries(test_collection_controller ${COLLECTION_TEST_CONTROLLER})
+    add_test(NAME collection_metering COMMAND test_collection_controller --metering)
     add_test(NAME collection_controller_motion_lock COMMAND test_collection_controller)
     add_test(NAME collection_controller_capture_shutdown COMMAND test_collection_controller --capture-shutdown)
     set_tests_properties(collection_controller_capture_shutdown PROPERTIES TIMEOUT 15)

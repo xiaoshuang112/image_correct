@@ -58,6 +58,7 @@ Rectangle {
                         model: 2
                         CollectButton {
                             objectName: "previewCam" + (index + 1) + "Button"
+                            enabled: !host.meterStage
                             small: true; segmented: true; statusDot: true
                             leftPadding: 8; rightPadding: 8; font.pixelSize: panel.body
                             implicitHeight: Math.max(24, panel.body * 2)
@@ -160,17 +161,16 @@ Rectangle {
                 objectName: "crosshairControl"
                 readonly property bool hoveredForTooltip: crosshairHover.hovered
                 spacing: panel.docked ? 10 : 5
-                opacity: host.crosshairSupported ? 1 : 0.4
                 ToolTip.visible: crosshairHover.hovered
-                ToolTip.text: host.crosshairSupported ? "显示或隐藏预览中心十字线（仅预览有效）" : "相机 2 预览不显示中心十字线（仅相机 1 支持）"
+                ToolTip.text: "显示或隐藏当前相机的中心十字线，仅用于预览"
                 HoverHandler { id: crosshairHover }
-                HmiText { text: "十字线"; font.pixelSize: panel.body; color: host.crosshairSupported ? Theme.ink : Theme.ink3 }
+                HmiText { text: "十字线"; font.pixelSize: panel.body; color: Theme.ink }
                 PreviewSwitch {
                     objectName: "crosshairToggle"
-                    enabled: host.crosshairSupported; checked: host.crosshairVisibleOnPreview
+                    checked: host.showCrosshair
                     MouseArea {
                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                        onClicked: host.showCrosshair = !host.showCrosshair
+                        onClicked: host.toggleCrosshair()
                     }
                 }
             }

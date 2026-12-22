@@ -1,4 +1,6 @@
 #include "hand_eye_gui/CollectionController.hpp"
+#include "hand_eye_gui/AutoMetering.hpp"
+#include <set>
 #include "hand_eye_gui/CameraImageProvider.hpp"
 #include "hand_eye_gui/NinePointCapture.hpp"
 #include "hand_eye_gui/config_resolver.hpp"
@@ -77,6 +79,12 @@ public:
     const std::thread::id guiThread = std::this_thread::get_id();
     std::mutex previewMutex;
     cv::Mat previewFrame;
+    MeteringState meter{10000,3,500,50000,0,12};
+    int pulse=490, writes=0;
+    MeteringState meteringState() override { return meter; }
+    void setMetering(double us,double gain) override { meter.exposure=us; meter.gain=gain; }
+    void setLightPulse(int v) override { ++writes; pulse=v; }
+    int lightPulse() override { return pulse; }
     Camera() : AICamera(CameraConfig{}) {}
     void setPreviewFrame(const cv::Mat& frame) {
         std::lock_guard<std::mutex> lock(previewMutex);
@@ -418,6 +426,117 @@ struct CollectionControllerTestAccess {
         calibration.calibratedSize = {32, 32};
         controller.m_undistortionMaps = std::make_shared<collection::UndistortionMaps>(calibration, cv::Size(32, 32), "");
     }
+    static void verifyMetering() {
+        using namespace metering;
+        const MeteringState state{10000, 3, 500, 50000, 0, 9};
+        for (int target : {-30, -27, 0, 13, 30}) {
+            std::set<int> heights;
+            int confirms = 0;
+            const auto chosen = tune({state, state}, 490, 30, 30, [&](const char* stage, const Plan& p) {
+                require(std::abs(p.z) <= 30, "height outside confirmed range");
+                heights.insert(p.z);
+                if (!std::strcmp(stage, "复拍验证")) ++confirms;
+                Scores scores;
+                for (int i = 0; i < 2; ++i)
+                    scores[i] = {125, 1. - .005 * std::abs(p.z - target) - .001 * std::abs(p.pulse - 275) -
+                                          .00001 * std::abs(p.camera[i].us - (i ? 20000 : 5000))};
+                return scores;
+            });
+            for (int z = -30; z <= 30; z += 5)
+                require(heights.count(z), "missing coarse level");
+            require(heights.size() <= 21 && chosen.plan.z == target && confirms == 3,
+                    "height refinement or validation failed");
+            require(chosen.plan.pulse == 275 && chosen.plan.camera[0].us == 5000 &&
+                        chosen.plan.camera[1].us == 20000 && chosen.plan.camera[0].gain == 1,
+                    "shared light or independent cameras failed");
+        }
+        for (int connected : {0, 1, 2, 3}) {
+            int detected = -1;
+            try {
+                detected = identifyLight({490, 490}, [&](int index, int us) {
+                    const bool dim = (connected & (1 << index)) && us < 490;
+                    const double mean = dim ? 42. : 132.;
+                    return Scores{{Quality{mean}, Quality{mean - 4}}};
+                });
+            } catch (const std::runtime_error&) {
+            }
+            require(detected == (connected == 1 ? 0 : connected == 2 ? 1 : -1), "shared light identity error");
+        }
+        bool unstable = false;
+        try {
+            tune({state}, 0, 0, 0, [](const char* stage, const Plan& p) {
+                require(!p.pulse && !p.z, "fixed scan changed Z or lighting");
+                return Scores{{Quality{125, std::strcmp(stage, "复拍验证") ? .9 : .3}}};
+            });
+        } catch (const std::runtime_error& e) {
+            unstable = std::string(e.what()).find("复拍") != std::string::npos;
+        }
+        require(unstable, "unstable trial accepted");
+        const QRectF roi(.2, .2, .6, .6);
+        QTemporaryDir temp;
+        CollectionController c;
+        prepare(c, temp.path());
+        auto a = std::static_pointer_cast<Camera>(c.m_camera), b = std::make_shared<Camera>();
+        c.m_camera2 = b;
+        c.m_dualCameraMode = c.m_dualCameraReady = c.m_camera2Opened = c.m_camera1Healthy = c.m_camera2Healthy =
+            true;
+        c.m_cam2DeviceSerial = "DBTEST";
+        c.m_previewVisible = false;
+        c.m_appPath = temp.path().toStdString() + "/";
+        QFile config(temp.filePath("config.yaml"));
+        require(config.open(QIODevice::WriteOnly), "config setup failed");
+        config.write(
+            "%YAML:1.0\n---\nfusion_exposures_us: [4200, 5400]\ncamera2_fusion_exposures_us: [3100, 2200]\n");
+        config.close();
+        cv::Mat frame(96, 120, CV_8U);
+        cv::randu(frame, 65, 185);
+        a->setPreviewFrame(frame);
+        b->setPreviewFrame(frame);
+        c.m_camDeviceSerial = "DBTEST1";
+        c.startMetering(-1, 0, 0, false, roi, roi);
+        waitFor([&] { return !c.collectionBusy(); });
+        require(c.statusMessage().contains("未检测到") && a->pulse == 490 && b->pulse == 490 && !robot.lines,
+                "ambiguous light response must restore both outputs");
+        a->writes = b->writes = 0;
+        c.startMetering(2, 30, 30, false, roi, roi);
+        require(!c.collectionBusy() && !robot.lines, "unapproved motion accepted");
+        c.startMetering(2, 0, 0, false, roi, roi);
+        waitFor([&] { return c.metering().value("review").toBool(); });
+        require(!a->writes && b->writes && !robot.lines && !c.savedImageCount(),
+                "wrong light, motion or photo count");
+        c.cancelCollectionOperation();
+        waitFor([&] { return !c.collectionBusy(); });
+        require(b->pulse == 490 && a->meter.gain == 3 && b->meter.exposure == 10000,
+                "cancel did not restore devices");
+        c.startMetering(2, 0, 0, false, roi, roi);
+        waitFor([&] { return c.metering().value("review").toBool(); });
+        c.acceptMetering(true);
+        waitFor([&] { return !c.collectionBusy(); });
+        require(config.open(QIODevice::ReadOnly), "saved config missing");
+        const auto file = config.readAll();
+        require(file.contains("fusion_exposures_us: [4200, 5400]") &&
+                    file.contains("camera2_fusion_exposures_us: [3100, 2200]") && file.contains("DBTEST") &&
+                    file.contains("camera_gain: 1") && file.contains("camera2_gain: 1"),
+                "incorrect metering save");
+        config.close();
+        b->setPreviewFrame(cv::Mat::zeros(96, 120, CV_8U));
+        c.startMetering(0, 30, 30, true, roi, roi);
+        waitFor([&] { return !c.collectionBusy(); });
+        require(robot.lines == 0 && !c.motionFault() && c.statusMessage().contains("细节"),
+                "bad baseline allowed travel");
+        b->setPreviewFrame(frame);
+        robot.failLine = false;
+        robot.stopWorks = true;
+        robot.stopCode = sucess;
+        const auto origin = robot.pose;
+        c.startMetering(0, 0, 5, true, roi, roi);
+        waitFor([&] { return robot.lines > 0; });
+        c.cancelCollectionOperation();
+        waitFor([&] { return !c.collectionBusy() || c.motionFault(); });
+        require(robot.lines == 1 && robot.stops && robot.pose[2] == origin[2] + 5 && robot.lastSpeed == 10 &&
+                    robot.pose[0] == origin[0] && robot.pose[1] == origin[1] && !c.motionFault(),
+                "scan cancelled but drifted or continued");
+    }
     static void verifyCaptureShutdown(const QString& output, bool duringExposure) {
         auto controller = std::make_unique<CollectionController>();
         auto camera = std::make_shared<Camera>();
@@ -755,6 +874,10 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     app.setQuitOnLastWindowClosed(false);
     try {
+        if (app.arguments().contains(QStringLiteral("--metering"))) {
+            CollectionControllerTestAccess::verifyMetering();
+            return 0;
+        }
         if (app.arguments().contains(QStringLiteral("--capture-shutdown"))) {
             QTemporaryDir output;
             require(output.isValid(), "temporary output directory failed");
