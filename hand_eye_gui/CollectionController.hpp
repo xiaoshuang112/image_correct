@@ -261,8 +261,8 @@ public slots:
     void startPreview();
     void stopPreview();
 
-    void capturePhoto();
-    void captureNinePoints(double xMm, double yMm, const QVariantList& yawValues);
+    void capturePhoto(bool saveOriginal = false);
+    void captureNinePoints(double xMm, double yMm, const QVariantList& yawValues, bool saveOriginal = false);
     Q_INVOKABLE QVariantMap configuredPointSummary() const;
     Q_INVOKABLE void captureConfiguredPoints(bool saveOriginal, const QString& previewRevision);
     void cancelCollectionOperation();

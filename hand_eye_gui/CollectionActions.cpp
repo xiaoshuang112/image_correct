@@ -419,9 +419,11 @@ void CollectionController::recordCapture(const QString& path, const QString& pat
     emit collectionChanged();
 }
 
-void CollectionController::capturePhoto() { startCapture(CaptureMode::Single); }
-void CollectionController::captureNinePoints(double xMm, double yMm, const QVariantList& yawValues) {
-    startCapture(CaptureMode::NinePoints, xMm, yMm, yawValues);
+void CollectionController::capturePhoto(bool saveOriginal) {
+    startCapture(CaptureMode::Single, 0, 0, {}, saveOriginal);
+}
+void CollectionController::captureNinePoints(double xMm, double yMm, const QVariantList& yawValues, bool saveOriginal) {
+    startCapture(CaptureMode::NinePoints, xMm, yMm, yawValues, saveOriginal);
 }
 QVariantMap CollectionController::configuredPointSummary() const {
     try {
@@ -473,6 +475,7 @@ void CollectionController::startCapture(CaptureMode mode, double xMm, double yMm
     const bool ninePoints = mode == CaptureMode::NinePoints;
     const bool configured = mode == CaptureMode::Configured;
     const bool automatic = mode != CaptureMode::Single;
+    if (!dual && !configured) saveOriginal = false;
     const QString task = configured ? (dual ? "双相机按配置采图" : "按配置采图")
                                     : (dual ? "双相机九点采图" : "九点采图");
     if (automatic && !m_robotConnected) {
@@ -584,7 +587,7 @@ void CollectionController::startCapture(CaptureMode mode, double xMm, double yMm
             if (automatic) m_robotStopUnconfirmed = true;
             try {
                 if (!automatic) {
-                    const collection::CaptureNaming naming{{}, false, imageFormat};
+                    const collection::CaptureNaming naming{{}, saveOriginal, imageFormat};
                     if (dual) {
                         if (!camera2) throw std::runtime_error("相机 2 未连接");
                         const auto result = collection::captureDualAndSave(
@@ -641,6 +644,10 @@ void CollectionController::startCapture(CaptureMode mode, double xMm, double yMm
                         const auto grid = collection::ninePointTargets(origin, xMm, yMm, yawOffsets);
                         collection::checkNinePointRoute(handle, origin, grid);
                         targets.assign(grid.begin(), grid.end());
+                        if (dual) {
+                            for (int i = 1; i <= count; ++i)
+                                fileLabels << QString("P%1").arg(i, 2, 10, QLatin1Char('0'));
+                        }
                         names = QStringList{"X− / Y+", "Y+", "X+ / Y+", "X−", "中心位", "X+", "X− / Y−", "Y−", "X+ / Y−"};
                     }
                     APP_LOG_EVENT_INFO("collection", configured ? "configured_points" : "nine_point", "baseline",
@@ -683,7 +690,7 @@ void CollectionController::startCapture(CaptureMode mode, double xMm, double yMm
                             progress(pointProgress(point) + " · 正在采集及保存");
                             const auto shotTime = QDateTime::currentDateTime();
                             const collection::CaptureNaming naming{
-                                configured ? fileLabels[point] : QString{}, saveOriginal, imageFormat};
+                                fileLabels.value(point), saveOriginal, imageFormat};
                             if (dual) {
                                 const auto result = collection::captureDualAndSave(
                                     *camera, *camera2, output, configured ? shutterTime : shotTime,

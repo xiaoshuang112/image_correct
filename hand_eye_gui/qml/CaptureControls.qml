@@ -20,6 +20,9 @@ CollectCard {
 
     function px(size, minimum) { return Math.max(minimum || 0, Math.round(size * factor)) }
 
+    property bool dualRaw: false
+    property bool singleConfiguredRaw: false
+    readonly property bool saveOriginal: saveRaw.enabled && saveRaw.checked
     property bool gridAnglesValid: false
     readonly property real diagonalOffsetMm: offsetX.acceptableInput && offsetY.acceptableInput ? Math.sqrt(Math.pow(Number(offsetX.text), 2) + Math.pow(Number(offsetY.text), 2)) : NaN
     readonly property bool gridOffsetValid: offsetX.acceptableInput && offsetY.acceptableInput && Number(offsetX.text) >= 0.1 && Number(offsetY.text) >= 0.1 && diagonalOffsetMm <= 50
@@ -241,35 +244,39 @@ CollectCard {
                 }
             }
 
-            ColumnLayout {
-                visible: root.configuredPointMode; anchors.fill: parent; spacing: card.gap
-                ConfiguredPointPreview {
-                    id: configuredPreview
-                    Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 0; Layout.minimumWidth: 0
-                    controller: root.controller; locked: root.interactionLocked
-                    compact: card.tight; uiScale: card.factor
-                    activeIndex: visible && root.busy && root.progressTotal === plan.count ? root.activeStep - 1 : -1
-                }
-                CheckBox {
-                    id: saveConfiguredRaw; objectName: "saveConfiguredRaw"
-                    Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredHeight: card.px(26, 22)
-                    text: "同时保存原始融合图（RAW）"
-                    enabled: !root.interactionLocked && (root.dualMode
-                        ? (root.controller.undistortionEnabled || root.controller.undistortion2Enabled)
-                        : root.controller.undistortionEnabled)
-                    padding: 0; spacing: 8; opacity: enabled ? 1 : 0.55
-                    indicator: Rectangle {
-                        implicitWidth: card.px(22, 16); implicitHeight: implicitWidth; radius: 4
-                        anchors.verticalCenter: parent.verticalCenter
-                        border.color: saveConfiguredRaw.checked ? Theme.accent : Theme.ink3
-                        color: saveConfiguredRaw.checked ? Theme.accent : Theme.surfaceAlt
-                        Text { anchors.centerIn: parent; text: "✓"; visible: saveConfiguredRaw.checked; color: Theme.white; font.pixelSize: card.body }
-                    }
-                    contentItem: HmiText {
-                        text: saveConfiguredRaw.text; leftPadding: saveConfiguredRaw.indicator.width + 8; verticalAlignment: Text.AlignVCenter
-                        font.pixelSize: card.meta
-                    }
-                }
+            ConfiguredPointPreview {
+                id: configuredPreview
+                visible: root.configuredPointMode; anchors.fill: parent
+                controller: root.controller; locked: root.interactionLocked
+                compact: card.tight; uiScale: card.factor
+                activeIndex: visible && root.busy && root.progressTotal === plan.count ? root.activeStep - 1 : -1
+            }
+        }
+
+        CheckBox {
+            id: saveRaw; objectName: "saveRaw"
+            visible: root.dualMode || root.configuredPointMode
+            Layout.bottomMargin: card.gap
+            checked: root.dualMode ? card.dualRaw : card.singleConfiguredRaw
+            onToggled: {
+                if (root.dualMode) card.dualRaw = checked
+                else card.singleConfiguredRaw = checked
+            }
+            Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredHeight: card.px(26, 22)
+            text: "同时保存原始融合图（RAW）"
+            enabled: (root.dualMode || root.configuredPointMode) && !root.interactionLocked &&
+                     (root.controller.undistortionEnabled || (root.dualMode && root.controller.undistortion2Enabled))
+            padding: 0; spacing: 8; opacity: enabled ? 1 : 0.55
+            indicator: Rectangle {
+                implicitWidth: card.px(22, 16); implicitHeight: implicitWidth; radius: 4
+                anchors.verticalCenter: parent.verticalCenter
+                border.color: saveRaw.checked ? Theme.accent : Theme.ink3
+                color: saveRaw.checked ? Theme.accent : Theme.surfaceAlt
+                Text { anchors.centerIn: parent; text: "✓"; visible: saveRaw.checked; color: Theme.white; font.pixelSize: card.body }
+            }
+            contentItem: HmiText {
+                text: saveRaw.text; leftPadding: saveRaw.indicator.width + 8; verticalAlignment: Text.AlignVCenter
+                font.pixelSize: card.meta
             }
         }
 
@@ -288,8 +295,8 @@ CollectCard {
                       (!root.ninePointMode || card.gridOffsetValid && card.gridAnglesValid) && (!root.configuredPointMode || configuredPreview.ready))
             onClicked: {
                 if (root.busy) root.controller.cancelCollectionOperation()
-                else if (root.ninePointMode) root.controller.captureNinePoints(Number(offsetX.text), Number(offsetY.text), card.ninePointAngles())
-                else if (root.configuredPointMode) configuredPreview.capture(saveConfiguredRaw.enabled && saveConfiguredRaw.checked)
+                else if (root.ninePointMode) root.controller.captureNinePoints(Number(offsetX.text), Number(offsetY.text), card.ninePointAngles(), card.saveOriginal)
+                else if (root.configuredPointMode) configuredPreview.capture(card.saveOriginal)
                 else root.takePhoto()
             }
         }

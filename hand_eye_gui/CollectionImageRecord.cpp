@@ -83,7 +83,7 @@ QString saveCaptureImages(const cv::Mat& raw, const cv::Mat& corrected, const QS
     return correctedPath;
 }
 
-QString prepareUndistortedDirectory(const QString& root, const UndistortionGeometry& geometry) {
+QJsonObject pixelFrameRecord(const UndistortionGeometry& geometry) {
     if (geometry.outputCameraMatrix.empty())
         throw std::runtime_error("去畸变坐标记录无效");
     const auto matrix = [](const cv::Mat& source) {
@@ -138,36 +138,48 @@ QString prepareUndistortedDirectory(const QString& root, const UndistortionGeome
             {"distortion_coefficients", QJsonArray{0, 0, 0, 0, 0}}
         };
     }
+    return record;
+}
+
+static QString prepareGeometryDirectory(const QString& root, const QString& filename, const QJsonObject& record) {
     const QByteArray bytes = QJsonDocument(record).toJson(QJsonDocument::Indented);
     if (!QDir().mkpath(root))
-        throw std::runtime_error("无法创建去畸变图片目录");
+        throw std::runtime_error("无法创建图像参数目录");
     QLockFile lock(root + ".lock");
     if (!lock.tryLock(1000))
-        throw std::runtime_error("无法锁定去畸变图片目录");
+        throw std::runtime_error("无法锁定图像参数目录");
 
     // Never assign new calibration to existing images, including legacy captures
     // with per-image records. Compare the full record even in a hashed directory.
     const auto prepare = [&](const QDir& dir) {
-        const QString path = dir.filePath("pixel_frame.json");
+        const QString path = dir.filePath(filename);
         QFile existing(path);
         if (existing.exists()) {
             if (!existing.open(QIODevice::ReadOnly))
-                throw std::runtime_error("无法读取已有去畸变坐标记录");
+                throw std::runtime_error("无法读取已有图像参数记录");
             return existing.size() == bytes.size() && existing.readAll() == bytes;
         }
         if (!dir.isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot))
             return false;
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
-            throw std::runtime_error(("去畸变坐标记录保存失败：" + file.errorString()).toStdString());
+            throw std::runtime_error(("图像参数记录保存失败：" + file.errorString()).toStdString());
         return true;
     };
     if (prepare(QDir(root))) return root;
     const auto id = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex().left(16);
     const QString group = QDir(root).filePath("frame_" + QString::fromLatin1(id));
     if (!QDir().mkpath(group) || !prepare(QDir(group)))
-        throw std::runtime_error("无法创建去畸变分组或已有坐标记录不匹配，本次不覆盖");
+        throw std::runtime_error("无法创建图像分组或已有参数记录不匹配，本次不覆盖");
     return group;
+}
+
+QString prepareUndistortedDirectory(const QString& root, const UndistortionGeometry& geometry) {
+    return prepareGeometryDirectory(root, "pixel_frame.json", pixelFrameRecord(geometry));
+}
+
+QString prepareStereoDirectory(const QString& root, const QJsonObject& left, const QJsonObject& right) {
+    return prepareGeometryDirectory(root, "pair.json", {{"left", left}, {"right", right}});
 }
 
 } // namespace collection

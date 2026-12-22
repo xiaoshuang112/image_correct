@@ -4,7 +4,8 @@
 #include "utils/collection_undistortion.hpp"
 #include "utils/collection_utils.hpp"
 #include <QDir>
-#include <QFile>
+#include <QJsonArray>
+#include <QTemporaryDir>
 #include <QUuid>
 #include <QStringList>
 #include <algorithm>
@@ -242,48 +243,58 @@ DualCaptureResult captureDualAndSave(
         const cv::Mat corrected2 = undistortion2 ? undistortion2->apply(fused2) : cv::Mat();
         checkCancelled();
 
-        const QString dateDir = QDir(outputDirectory).filePath(captureTime.toString("yyyy-MM-dd"));
-        const QString cam1Dir = QDir(dateDir).filePath("cam1");
-        const QString cam2Dir = QDir(dateDir).filePath("cam2");
-        if (!QDir().mkpath(cam1Dir) || !QDir().mkpath(cam2Dir))
-            throw std::runtime_error("无法创建双相机图片保存目录");
-        const QString stem = captureStem(captureTime, naming.pointLabel);
-        const auto layout1 = prepareCameraOutputLayout(cam1Dir, stem, undistortion1, naming);
-        const auto layout2 = prepareCameraOutputLayout(cam2Dir, stem, undistortion2, naming);
-        checkCancelled();
+        const QDir day(QDir(outputDirectory).filePath(captureTime.toString("yyyy-MM-dd")));
+        const auto viewRecord = [](const AICamera& camera, const cv::Mat& fused,
+                                   const std::shared_ptr<const UndistortionMaps>& maps) {
+            if (maps) return pixelFrameRecord(maps->geometry());
+            const auto audit = camera.getDeviceAuditInfo();
+            QJsonObject record{
+                {"camera_serial", QString::fromStdString(audit.serial)},
+                {"pixel_frame", "raw"},
+                {"output_size_wh", QJsonArray{fused.cols, fused.rows}}
+            };
+            if (audit.orientation.reverseX) record["camera_reverse_x"] = *audit.orientation.reverseX;
+            if (audit.orientation.reverseY) record["camera_reverse_y"] = *audit.orientation.reverseY;
+            return record;
+        };
+        const QDir parent(prepareStereoDirectory(day.filePath("stereo"),
+            viewRecord(camera1, fused1, undistortion1), viewRecord(camera2, fused2, undistortion2)));
+        const QString group = captureStem(captureTime, naming.pointLabel);
+        if (parent.exists(group))
+            throw std::runtime_error("双相机采集目录已存在，本次不覆盖");
 
-        const QString path1 = saveCaptureImages(fused1, corrected1, layout1.rawPath, layout1.correctedPath, layout1.saveOriginal);
-        QString path2;
-        try {
+        // Publish by renaming a sibling directory only after the entire group is ready.
+        QTemporaryDir pending(parent.filePath(".pending-XXXXXX"));
+        if (!pending.isValid())
+            throw std::runtime_error("无法创建双相机临时目录");
+        const QDir staging(pending.path());
+        if (naming.saveOriginal && (undistortion1 || undistortion2) && !staging.mkdir("raw"))
+            throw std::runtime_error("无法创建原始融合图目录");
+        const QString suffix = QStringLiteral(".") + imageFileExtension(naming.format);
+        const auto saveView = [&](const QString& name, const cv::Mat& fused, const cv::Mat& corrected) {
             checkCancelled();
-            path2 = saveCaptureImages(fused2, corrected2, layout2.rawPath, layout2.correctedPath, layout2.saveOriginal);
-        } catch (...) {
-            if (layout1.saveOriginal || corrected1.empty()) QFile::remove(layout1.rawPath);
-            if (!corrected1.empty()) QFile::remove(layout1.correctedPath);
-            throw;
-        }
-        result.path1 = path1;
-        result.path2 = path2;
-        const bool anyCorrected = bool(undistortion1) || bool(undistortion2);
-        result.message = anyCorrected ? "双相机多曝光融合及去畸变完成，图片已保存"
-                                      : "双相机多曝光融合完成，图片已保存";
-        try {
-            std::array<double, 6> pose{};
-            const bool valid = readFlangeFromFuture(poseRead, pose, poseError);
-            const double* posePtr = valid ? pose.data() : nullptr;
-            QStringList warnings;
-            const auto err1 = recordCameraPoses(result.path1, layout1, posePtr);
-            if (!err1.isEmpty()) warnings << "相机 1：" + err1;
-            const auto err2 = recordCameraPoses(result.path2, layout2, posePtr);
-            if (!err2.isEmpty()) warnings << "相机 2：" + err2;
-            if (!poseError.isEmpty()) warnings << poseError;
-            result.complete = valid && warnings.isEmpty();
-            if (!warnings.isEmpty()) result.message = warnings.join("；");
-        } catch (const std::exception& error) {
-            result.message = "图片已保存，法兰位姿记录失败：" + QString::fromUtf8(error.what());
-        } catch (...) {
-            result.message = "图片已保存，法兰位姿记录发生未知异常";
-        }
+            const QString primary = staging.filePath(name);
+            const QString raw = corrected.empty() ? primary : staging.filePath("raw/" + name);
+            saveCaptureImages(fused, corrected, raw, primary, naming.saveOriginal);
+        };
+        saveView("left" + suffix, fused1, corrected1);
+        saveView("right" + suffix, fused2, corrected2);
+
+        std::array<double, 6> pose{};
+        const bool valid = readFlangeFromFuture(poseRead, pose, poseError);
+        checkCancelled();
+        const auto error = saveFlangePoseRecord(staging.filePath("flange.json"), valid ? pose.data() : nullptr);
+        if (!error.isEmpty()) throw std::runtime_error(error.toStdString());
+        checkCancelled();
+        const QDir destination(parent.filePath(group));
+        if (!QDir().rename(staging.path(), destination.path()))
+            throw std::runtime_error("双相机采集目录已存在或无法提交，本次未保存");
+        pending.setAutoRemove(false);
+        result.path1 = destination.filePath("left" + suffix);
+        result.path2 = destination.filePath("right" + suffix);
+        result.complete = valid;
+        result.message = "双相机图片已成对保存";
+        if (!poseError.isEmpty()) result.message += "；" + poseError;
     } catch (const std::exception& error) {
         result.message = QString::fromUtf8(error.what());
     } catch (...) {

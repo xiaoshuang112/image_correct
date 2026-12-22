@@ -1,4 +1,5 @@
 #include "hand_eye_gui/CollectionCapture.hpp"
+#include "hand_eye_gui/CollectionPoseRecord.hpp"
 #include "utils/collection_undistortion.hpp"
 #include <QCoreApplication>
 #include <QDir>
@@ -217,25 +218,29 @@ int main(int argc, char** argv) {
         cal2.cameraMatrix = (cv::Mat_<double>(3, 3) << 28, 0, 16, 0, 28, 16, 0, 0, 1);
         cal2.distortion = cv::Mat::zeros(1, 5, CV_64F);
         cal2.calibratedSize = {32, 32};
-        const auto maps2 = std::make_shared<collection::UndistortionMaps>(cal2, cv::Size(32, 32), "");
+        const auto maps2 = std::make_shared<collection::UndistortionMaps>(cal2, cv::Size(32, 32), "CAM2");
 
         const QString dualRoot = temp.filePath("dual-out");
         const auto dualBoth = collection::captureDualAndSave(
             cam1, cam2, dualRoot, time, {5000, 8500}, {6000, 9500},
             maps, maps2, readPose, cancelled, {}, {"P01", true, collection::ImageSaveFormat::Png});
         const QDir dualDay(QDir(dualRoot).filePath("2026-11-03"));
-        const QString expectedCam1 = dualDay.filePath("cam1/undistorted/capture_20261103_235959_999_P01_fused_undistorted.png");
-        const QString expectedCam2 = dualDay.filePath("cam2/undistorted/capture_20261103_235959_999_P01_fused_undistorted.png");
-        const QString expectedRaw1 = dualDay.filePath("cam1/raw/capture_20261103_235959_999_P01_fused.png");
-        const QString expectedRaw2 = dualDay.filePath("cam2/raw/capture_20261103_235959_999_P01_fused.png");
+        const QDir stereo(dualDay.filePath("stereo"));
+        const QDir firstPairDir(stereo.filePath("capture_20261103_235959_999_P01_fused"));
+        const QString expectedCam1 = firstPairDir.filePath("left.png");
+        const auto pair = record(stereo.filePath("pair.json"));
         require(overlapped.load(), "dual cameras did not acquire in parallel");
-        require(dualBoth.complete && dualBoth.path1 == expectedCam1 && dualBoth.path2 == expectedCam2 &&
-                QFileInfo::exists(expectedCam1) && QFileInfo::exists(expectedCam2) &&
-                QFileInfo::exists(expectedRaw1) && QFileInfo::exists(expectedRaw2) &&
-                record(jsonPath(expectedCam1)) == record(jsonPath(expectedCam2)) &&
-                dualDay.exists("cam1/undistorted/pixel_frame.json") &&
-                dualDay.exists("cam2/undistorted/pixel_frame.json"),
+        require(dualBoth.complete && dualBoth.path1 == expectedCam1 && dualBoth.path2 == firstPairDir.filePath("right.png") &&
+                firstPairDir.exists("left.png") && firstPairDir.exists("right.png") &&
+                firstPairDir.exists("raw/left.png") && firstPairDir.exists("raw/right.png") &&
+                record(firstPairDir.filePath("flange.json")) == json &&
+                firstPairDir.entryList({"*.json"}, QDir::Files).size() == 1 &&
+                pair["right"].toObject()["camera_serial"] == "CAM2" &&
+                pair["left"].toObject()["original_camera_matrix"] != pair["right"].toObject()["original_camera_matrix"],
                 "dual paired output layout or metadata mismatch");
+        collection::CoordinateRecord imported;
+        require(collection::loadCoordinateRecord(firstPairDir.filePath("flange.json"), imported).isEmpty() &&
+                imported.kind == "flange", "paired flange file not recognized for coordinate import");
         QFile png(expectedCam1);
         require(png.open(QIODevice::ReadOnly) && png.read(8) == QByteArray::fromHex("89504e470d0a1a0a"),
                 "selected PNG is not losslessly encoded as PNG");
@@ -243,83 +248,77 @@ int main(int argc, char** argv) {
         cam1.acquiring = {};
         cam2.acquiring = {};
 
-        const QString mixedRoot = temp.filePath("dual-mixed");
-        const auto mixed = collection::captureDualAndSave(cam1, cam2, mixedRoot, time,
-            {5000, 8500}, {6000, 9500}, maps, {}, readPose, cancelled);
-        const QDir mixedDay(QDir(mixedRoot).filePath("2026-11-03"));
-        require(mixed.complete && mixed.path1.contains("/cam1/undistorted/") &&
-                mixed.path2.contains("/cam2/") && mixed.path2.endsWith("_fused.jpg") &&
-                !mixedDay.exists("cam1/raw") && QFileInfo::exists(mixed.path2) &&
-                record(jsonPath(mixed.path1)) == record(jsonPath(mixed.path2)),
-                "corrected-only policy lost the uncorrected camera or wrote a duplicate");
+        const auto capturePair = [&](const QString& label, const auto& reader) {
+            return collection::captureDualAndSave(cam1, cam2, dualRoot, time,
+                {5000, 8500}, {6000, 9500}, maps, maps2, reader, cancelled, {}, {label, false});
+        };
+        const auto secondPair = capturePair("P02", readPose);
+        const auto secondGroup = QFileInfo(secondPair.path1).dir();
+        require(secondPair.complete && secondGroup.exists("../pair.json") &&
+                secondGroup.exists("left.jpg") && secondGroup.exists("right.jpg") &&
+                !secondGroup.exists("raw") && !secondGroup.exists("pair.json") &&
+                !secondGroup.exists("left.json") && !secondGroup.exists("right.json") &&
+                stereo.entryList({"capture_*"}, QDir::Dirs).size() == 2,
+                "JPG or RAW selection split the shared pair record or duplicated pose");
+        const auto conflict = capturePair("P01", readPose);
+        require(!conflict.complete && conflict.path1.isEmpty() && conflict.path2.isEmpty() &&
+                conflict.message.contains("已存在") && !firstPairDir.exists("left.jpg") &&
+                firstPairDir.exists("right.png") && record(firstPairDir.filePath("flange.json")) == json,
+                "existing pair overwritten by second format");
 
-        // Camera 2 failure rolls back/avoids saving Camera 1 half-pair
+        const auto mixed = collection::captureDualAndSave(cam1, cam2, dualRoot, time,
+            {5000, 8500}, {6000, 9500}, maps, {}, readPose, cancelled, {}, {"P03", true});
+        const QDir mixedGroup = QFileInfo(mixed.path1).dir();
+        const auto mixedPair = record(mixedGroup.filePath("../pair.json"));
+        require(mixed.complete && mixed.path1.contains("/stereo/frame_") &&
+                mixedGroup.exists("left.jpg") && mixedGroup.exists("right.jpg") &&
+                mixedGroup.exists("raw/left.jpg") && !mixedGroup.exists("raw/right.jpg") &&
+                mixedPair["right"].toObject()["pixel_frame"] == "raw" &&
+                record(stereo.filePath("pair.json")) == pair,
+                "mixed geometry changed original calibration or duplicated an uncorrected image");
+
         cam2.incomplete = true;
-        const QString rollbackRoot = temp.filePath("dual-rollback");
-        const auto dualIncomplete = collection::captureDualAndSave(
-            cam1, cam2, rollbackRoot, time, {5000, 8500}, {6000, 9500},
-            maps, {}, readPose, cancelled, {}, {"P02", true});
+        const auto dualIncomplete = capturePair("P04", readPose);
         require(!dualIncomplete.complete && dualIncomplete.path1.isEmpty() && dualIncomplete.path2.isEmpty() &&
-                !QDir(rollbackRoot).exists("2026-11-03/cam1/undistorted"),
-                "incomplete cam2 saved half pair");
+                !stereo.exists("capture_20261103_235959_999_P04_fused"), "incomplete cam2 saved half pair");
         cam2.incomplete = false;
 
-        const auto pathForPoint = [](QString path, const QString& label) {
-            return path.replace("_P01_fused", "_" + label + "_fused");
-        };
-
-        // The destination directories already exist, so cam1 commits both PNGs
-        // before cam2 detects its conflicting corrected image.
-        const auto conflictingCam2 = pathForPoint(expectedCam2, "P03");
-        require(QFile::copy(expectedCam1, conflictingCam2), "cannot create conflicting cam2 PNG");
-        QFile conflict(conflictingCam2);
-        require(conflict.open(QIODevice::ReadOnly), "cannot read conflicting cam2 PNG");
-        const auto originalBytes = conflict.readAll();
-        require(!originalBytes.isEmpty(), "conflicting cam2 PNG is empty");
-        conflict.close();
-        const auto dualWriteFail = collection::captureDualAndSave(
-            cam1, cam2, dualRoot, time, {5000, 8500}, {6000, 9500},
-            maps, maps2, readPose, cancelled, {}, {"P03", true, collection::ImageSaveFormat::Png});
-        require(!dualWriteFail.complete && dualWriteFail.path1.isEmpty() && dualWriteFail.path2.isEmpty() &&
-                dualWriteFail.message.contains("图片文件已存在"),
-                "cam2 PNG collision did not report an incomplete pair");
-        require(!QFileInfo::exists(pathForPoint(expectedCam1, "P03")) &&
-                !QFileInfo::exists(pathForPoint(expectedRaw1, "P03")) &&
-                !QFileInfo::exists(pathForPoint(expectedRaw2, "P03")),
-                "cam2 PNG collision left new PNGs behind");
-        require(conflict.open(QIODevice::ReadOnly) && conflict.readAll() == originalBytes,
-                "cam2 PNG collision removed or changed the existing image");
-        conflict.close();
-
-        // Pose RPC failure produces null poses and complete=false
+        // Hold the flange RPC until both staged images exist. Block the last write
+        // or cancel to verify that no group becomes visible prematurely.
+        for (const bool cancel : {false, true}) {
+            bool sawStagedPair = false;
+            const auto failedPair = capturePair("P05", [&] {
+                for (int i = 0; i < 5000; ++i) {
+                    const auto dirs = stereo.entryList({".pending-*"}, QDir::Dirs | QDir::Hidden);
+                    if (!dirs.isEmpty()) {
+                        const QDir staging(stereo.filePath(dirs.first()));
+                        if (staging.exists("left.jpg") && staging.exists("right.jpg")) {
+                            sawStagedPair = !stereo.exists("capture_20261103_235959_999_P05_fused");
+                            if (cancel) cancelled = true;
+                            else require(staging.mkdir("flange.json"), "cannot block flange record");
+                            return pose;
+                        }
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                throw std::runtime_error("staged pair missing");
+            });
+            cancelled = false;
+            require(sawStagedPair && !failedPair.complete && failedPair.path1.isEmpty() && failedPair.path2.isEmpty() &&
+                    failedPair.message.contains(cancel ? "已取消" : "法兰位姿文件保存失败") &&
+                    !stereo.exists("capture_20261103_235959_999_P05_fused") &&
+                    stereo.entryList({".pending-*"}, QDir::Dirs | QDir::Hidden).isEmpty(),
+                    "failed or cancelled pair became visible or left staged files");
+        }
         const auto dualNoPose = collection::captureDualAndSave(
             cam1, cam2, dualRoot, time, {5000, 8500}, {6000, 9500},
             {}, {}, []() -> std::array<double, 6> { throw std::runtime_error("RPC timeout"); },
-            cancelled, {}, {"P04", false});
-        require(!dualNoPose.complete && dualNoPose.path1.endsWith(".jpg") && dualNoPose.path2.endsWith(".jpg") &&
-                record(jsonPath(dualNoPose.path1))["x"].isNull() &&
-                record(jsonPath(dualNoPose.path2))["x"].isNull(),
+            cancelled, {}, {"P06", true});
+        const auto rawGroup = QFileInfo(dualNoPose.path1).dir();
+        require(!dualNoPose.complete && rawGroup.exists("left.jpg") && rawGroup.exists("right.jpg") &&
+                !rawGroup.exists("raw") && record(rawGroup.filePath("flange.json"))["x"].isNull() &&
+                dualNoPose.message.contains("RPC timeout"),
                 "dual pose RPC failure did not degrade to null or reported complete");
-
-        // A directory at cam2's pose path blocks the sidecar write after all PNGs commit.
-        const auto poseFailureCam1 = pathForPoint(expectedCam1, "P05");
-        const auto poseFailureCam2 = pathForPoint(expectedCam2, "P05");
-        const auto blockedPose = jsonPath(poseFailureCam2);
-        require(QDir().mkdir(blockedPose), "cannot block cam2 pose sidecar");
-        const auto dualPoseWriteFail = collection::captureDualAndSave(
-            cam1, cam2, dualRoot, time, {5000, 8500}, {6000, 9500},
-            maps, maps2, readPose, cancelled, {}, {"P05", true, collection::ImageSaveFormat::Png});
-        require(!dualPoseWriteFail.complete && dualPoseWriteFail.path1 == poseFailureCam1 &&
-                dualPoseWriteFail.path2 == poseFailureCam2 &&
-                dualPoseWriteFail.message.contains("相机 2：法兰位姿文件保存失败"),
-                "cam2 pose sidecar failure was not reported for the committed pair");
-        require(QFileInfo(poseFailureCam1).isFile() && QFileInfo(poseFailureCam2).isFile() &&
-                QFileInfo(pathForPoint(expectedRaw1, "P05")).isFile() &&
-                QFileInfo(pathForPoint(expectedRaw2, "P05")).isFile(),
-                "cam2 pose sidecar failure discarded images");
-        require(record(jsonPath(poseFailureCam1)) == json &&
-                record(jsonPath(pathForPoint(expectedRaw2, "P05"))) == json &&
-                QFileInfo(blockedPose).isDir(), "cam2 pose sidecar failure affected other pose records");
 
         std::cout << "Capture format, pose degradation, cancellation, commit barriers and undistorted pairs passed\n";
         return 0;

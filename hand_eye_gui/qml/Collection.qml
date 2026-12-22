@@ -101,7 +101,7 @@ ApplicationWindow {
         else showCrosshair1 = !showCrosshair1
     }
     function showMetering() { meter.prepare() }
-    function takePhoto() { if (ready && page === "main" && !teach.jogHeld) controller.capturePhoto() }
+    function takePhoto() { if (ready && page === "main" && !teach.jogHeld) controller.capturePhoto(captureControls.saveOriginal) }
     function syncHistory() {
         var count = controller.savedImageCount
         if (historyReady && count > seenCount) { shutterFlash.restart() }
@@ -304,6 +304,7 @@ ApplicationWindow {
                         Layout.preferredWidth: root.railWidth; Layout.fillWidth: false
                         Layout.fillHeight: true; Layout.minimumHeight: 0; spacing: root.gap
                         CaptureControls {
+                            id: captureControls
                             Layout.fillWidth: true; Layout.fillHeight: true
                             Layout.minimumHeight: 0; Layout.minimumWidth: 0
                             root: root; teach: teach

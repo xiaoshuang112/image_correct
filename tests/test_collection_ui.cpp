@@ -216,7 +216,10 @@ SharedCollectionState {
     function toggleUndistortion2() { undistortion2Enabled = !undistortion2Enabled }
     property bool captureFailure: false
     property bool captureCancelled: false
-    function capturePhoto() {
+    function mockPhoto() { capturePhoto(false) }
+    property bool dualShotRaw: false
+    function capturePhoto(saveOriginal) {
+        dualShotRaw = !!saveOriginal
         beginCapture() // beginCollectionOperation notifies before increment
         var saved = !captureFailure && !captureCancelled
         if (saved) lastCaptureTime = Qt.formatTime(new Date(), "hh:mm:ss")
@@ -352,7 +355,8 @@ SharedCollectionState {
         settingsFinished(error)
     }
     function openDiagnosticFolder() { diagnosticsOpened = true }
-    function captureNinePoints(x, y, angles) {
+    function captureNinePoints(x, y, angles, saveOriginal) {
+        dualShotRaw = !!saveOriginal
         lastNinePointAngles = angles.slice()
         ninePointCalls++; lastNinePointX = x; lastNinePointY = y
         collectionBusy = true
@@ -451,13 +455,13 @@ SharedCollectionState {
         require(flashes.isValid(), "cannot observe shutter feedback");
         invoke("collectionChanged");
         require(flashes.count() == 0, "unchanged count flashed");
-        invoke("capturePhoto");
+        invoke("mockPhoto");
         require(flashes.count() == 1, "successful capture did not flash once");
         const auto lastCaptureTime = controller->property("lastCaptureTime").toString();
         require(!lastCaptureTime.isEmpty() && text("savedCountSummary").endsWith(lastCaptureTime), "saved summary did not show backend capture time");
         invoke("collectionChanged");
         require(flashes.count() == 1, "shared NOTIFY flashed unchanged count");
-        controller->setProperty("captureFailure", true); invoke("capturePhoto");
+        controller->setProperty("captureFailure", true); invoke("mockPhoto");
         require(flashes.count() == 1 && controller->property("lastCaptureTime").toString() == lastCaptureTime, "failed capture changed saved history");
         controller->setProperty("captureFailure", false);
         controller->setProperty("savedImageCount", 0);
@@ -466,7 +470,7 @@ SharedCollectionState {
         replacement->setProperty("savedImageCount", 9);
         window->setProperty("controller", QVariant::fromValue(replacement.get()));
         require(imageArea->property("seenCount").toInt() == 9 && flashes.count() == 1, "replacement flashed historical count");
-        invoke("capturePhoto");
+        invoke("mockPhoto");
         require(flashes.count() == 1, "old controller flashed after replacement");
         window->setProperty("controller", QVariant::fromValue(controller.get()));
         controller->setProperty("savedImageCount", 0);
@@ -818,7 +822,7 @@ SharedCollectionState {
         click(item("configuredModeButton"));
         if (argc > 7) require(screenshot(argv[7]), "configured screenshot failed");
         require(text("configuredPointSummary") == "20 个点位" && !item("ninePointPlan")->isVisible() &&
-                !item("saveConfiguredRaw")->isEnabled() && !item("saveConfiguredRaw")->property("checked").toBool(),
+                !item("saveRaw")->isEnabled() && !item("saveRaw")->property("checked").toBool(),
                 "configured mode did not show the point count and default RAW state");
         QTest::keyClick(window, Qt::Key_Space);
         require(controller->property("configuredPointCalls").toInt() == 0, "capture shortcut started configured motion");
@@ -841,11 +845,11 @@ SharedCollectionState {
         QTest::qWait(100);
         require(item("configuredGrid")->height() >= 52 &&
                 bounds(item("mainControls")).contains(bounds(item("configuredGrid"))) &&
-                bounds(item("configuredGrid")).bottom() <= bounds(item("saveConfiguredRaw")).top(),
+                bounds(item("configuredGrid")).bottom() <= bounds(item("saveRaw")).top(),
                 "compact point preview clipped or covered capture controls");
         click(item("configuredCaptureButton"));
         require(controller->property("configuredPointCalls").toInt() == 1 &&
-                !controller->property("configuredSaveOriginal").toBool() && !item("saveConfiguredRaw")->isEnabled(),
+                !controller->property("configuredSaveOriginal").toBool() && !item("saveRaw")->isEnabled(),
                 "unchecked RAW setting did not reach the configured capture or was editable during motion");
         controller->setProperty("ninePointProgress", "第 20/20 点 · p21 · 正在采集及保存");
         require(QTest::qWaitFor([&] {
@@ -861,7 +865,7 @@ SharedCollectionState {
         controller->setProperty("ninePointProgress", "");
         window->resize(normalSize);
         QTest::qWait(100);
-        click(item("saveConfiguredRaw"));
+        click(item("saveRaw"));
         click(item("configuredCaptureButton"));
         require(controller->property("configuredPointCalls").toInt() == 2 &&
                 controller->property("configuredSaveOriginal").toBool(), "checked RAW setting did not reach configured capture");
@@ -934,6 +938,29 @@ SharedCollectionState {
                 "connected dual mode did not lock mode switch or become ready");
         require(item("previewCam1Button")->isVisible() && item("previewCam2Button")->isVisible(),
                 "dual preview switcher buttons hidden");
+        require(item("saveRaw")->isVisible() && !item("saveRaw")->property("checked").toBool() &&
+                !item("saveRaw")->isEnabled(), "dual RAW should default off and require correction");
+        controller->setProperty("undistortion2Enabled", true);
+        click(item("saveRaw"));
+        click(item("captureButton"));
+        require(controller->property("dualShotRaw").toBool(), "dual shutter omitted RAW");
+        controller->setProperty("dualShotRaw", false);
+        window->contentItem()->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_S);
+        QTest::qWait(20);
+        require(controller->property("dualShotRaw").toBool(), "dual keyboard capture omitted RAW");
+        click(item("ninePointModeButton"));
+        controller->setProperty("dualShotRaw", false);
+        click(item("ninePointButton"));
+        require(controller->property("dualShotRaw").toBool() && !item("saveRaw")->isEnabled(),
+                "dual nine-point RAW missing or editable during capture");
+        click(item("stopButton"));
+        click(item("configuredModeButton"));
+        require(item("saveRaw")->isVisible() && item("saveRaw")->property("checked").toBool(),
+                "dual configured mode lost RAW selection");
+        click(item("singleModeButton"));
+        controller->setProperty("undistortion2Enabled", false);
+        controller->setProperty("ninePointProgress", "");
         auto* crosshairToggleItem = item("crosshairToggle");
         auto* crosshair = item("previewCrosshair");
         const auto checkCrosshair = [&](bool shown) {
@@ -1120,8 +1147,8 @@ SharedCollectionState {
                 layoutShot("single-2560x1506");
                 click(item("configuredModeButton"));
                 require(bounds(item("configuredCaptureButton")) == shutter &&
-                        bounds(item("configuredGrid")).bottom() <= bounds(item("saveConfiguredRaw")).top() &&
-                        bounds(item("saveConfiguredRaw")).bottom() <= shutter.top(), "configured list displaced the shutter");
+                        bounds(item("configuredGrid")).bottom() <= bounds(item("saveRaw")).top() &&
+                        bounds(item("saveRaw")).bottom() <= shutter.top(), "configured list displaced the shutter");
                 layoutShot("configured-2560x1506");
                 click(item("ninePointModeButton"));
             }

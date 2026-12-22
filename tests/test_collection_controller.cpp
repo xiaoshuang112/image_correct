@@ -648,11 +648,11 @@ struct CollectionControllerTestAccess {
         // Single-shot dual capture
         controller.capturePhoto();
         waitFor([&] { return !controller.collectionBusy(); });
-        const auto captureDay = QFileInfo(controller.lastCapturePath()).dir().absoluteFilePath("../..");
+        const auto firstGroup = QFileInfo(controller.lastCapturePath()).dir();
         require(controller.savedGroupCount() == 1 && controller.savedImageCount() == 2 &&
-                controller.lastCapturePath().contains("/cam1/undistorted/") &&
-                controller.lastCapturePath2().contains("/cam2/undistorted/") &&
-                !QDir(captureDay).exists("cam1/raw") && !QDir(captureDay).exists("cam2/raw"),
+                controller.lastCapturePath() == firstGroup.filePath("left.jpg") &&
+                controller.lastCapturePath2() == firstGroup.filePath("right.jpg") &&
+                firstGroup.exists("flange.json") && firstGroup.exists("../pair.json") && !firstGroup.exists("raw"),
                 "dual single-shot did not save only corrected outputs");
 
         // Dual configured-point capture must NOT double-count on completion
@@ -670,6 +670,24 @@ struct CollectionControllerTestAccess {
                 controller.savedImageCount() == 6 &&
                 controller.statusMessage().contains("双相机按配置采图完成 · 已保存 2/2"),
                 "dual configured capture double-counted or lost completion status");
+
+        const auto configuredGroup = QFileInfo(controller.lastCapturePath()).dir();
+        require(configuredGroup.dirName().endsWith("_P02_fused") && configuredGroup.exists("raw/left.jpg") &&
+                configuredGroup.exists("raw/right.jpg") && configuredGroup.exists("flange.json"),
+                "configured pair missing label, originals or flange");
+        controller.capturePhoto(true);
+        waitFor([&] { return !controller.collectionBusy(); });
+        const auto rawGroup = QFileInfo(controller.lastCapturePath()).dir();
+        require(controller.savedGroupCount() == 4 && rawGroup.exists("raw/left.jpg") &&
+                rawGroup.exists("raw/right.jpg"), "dual single-shot ignored RAW option");
+
+        controller.captureNinePoints(1, 1, controller.ninePointDefaultYawOffsets(), true);
+        waitFor([&] { return !controller.collectionBusy(); }, 35000);
+        const auto lastGridGroup = QFileInfo(controller.lastCapturePath()).dir();
+        require(controller.savedGroupCount() == 13 && controller.savedImageCount() == 26 &&
+                lastGridGroup.dirName().endsWith("_P09_fused") && lastGridGroup.exists("raw/left.jpg") &&
+                lastGridGroup.exists("raw/right.jpg") && lastGridGroup.exists("flange.json"),
+                "dual nine-point capture lost a pair, point label or RAW option");
 
         // Simulated cam2 failure on active cam2 preview marks cam2 unhealthy and clears ready state
         controller.setActivePreviewCamera(2);

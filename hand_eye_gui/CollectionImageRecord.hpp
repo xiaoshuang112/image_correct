@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QString>
+#include <QJsonObject>
 #include <opencv2/core.hpp>
 #include "utils/collection_undistortion.hpp"
 
@@ -12,8 +13,11 @@ namespace collection {
 QString saveCaptureImages(const cv::Mat& raw, const cv::Mat& corrected,
                           const QString& rawPath, const QString& correctedPath, bool saveOriginal = false);
 
+QJsonObject pixelFrameRecord(const UndistortionGeometry& geometry);
+
 // Reuse only a directory with matching pixel geometry. Prepare its shared
 // record before publishing any corrected image, or throw on failure.
+QString prepareStereoDirectory(const QString& root, const QJsonObject& left, const QJsonObject& right);
 QString prepareUndistortedDirectory(const QString& root, const UndistortionGeometry& geometry);
 
 } // namespace collection

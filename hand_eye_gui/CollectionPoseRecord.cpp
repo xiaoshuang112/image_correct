@@ -109,8 +109,10 @@ QString loadCoordinateRecord(const QString& path, CoordinateRecord& result) {
         // A bare six-number object does not identify its tool. Only recognize our capture names.
         static const QRegularExpression capture(
             R"(^capture_\d{8}_\d{6}_\d{3}_(?:[0-9a-fA-F]{8}|P\d+)_fused(?:_undistorted)?$)");
-        const auto stem = QFileInfo(path).completeBaseName();
-        result.kind = capture.match(stem).hasMatch() || stem.startsWith("flan_") ? "flange" : "unmarked";
+        const QFileInfo file(path);
+        const auto stem = file.completeBaseName();
+        const bool paired = stem == "flange" && capture.match(file.dir().dirName()).hasMatch();
+        result.kind = paired || capture.match(stem).hasMatch() || stem.startsWith("flan_") ? "flange" : "unmarked";
     }
     result.coordinates = values.join(',');
     return {};
