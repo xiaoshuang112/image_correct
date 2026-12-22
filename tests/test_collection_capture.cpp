@@ -226,20 +226,19 @@ int main(int argc, char** argv) {
             maps, maps2, readPose, cancelled, {}, {"P01", true, collection::ImageSaveFormat::Png});
         const QDir dualDay(QDir(dualRoot).filePath("2026-11-03"));
         const QDir stereo(dualDay.filePath("stereo"));
-        const QDir firstPairDir(stereo.filePath("capture_20261103_235959_999_P01_fused"));
-        const QString expectedCam1 = firstPairDir.filePath("left.png");
+        const QString expectedCam1 = stereo.filePath("235959_999_P01_L.png");
         const auto pair = record(stereo.filePath("pair.json"));
         require(overlapped.load(), "dual cameras did not acquire in parallel");
-        require(dualBoth.complete && dualBoth.path1 == expectedCam1 && dualBoth.path2 == firstPairDir.filePath("right.png") &&
-                firstPairDir.exists("left.png") && firstPairDir.exists("right.png") &&
-                firstPairDir.exists("raw/left.png") && firstPairDir.exists("raw/right.png") &&
-                record(firstPairDir.filePath("flange.json")) == json &&
-                firstPairDir.entryList({"*.json"}, QDir::Files).size() == 1 &&
+        require(dualBoth.complete && dualBoth.path1 == expectedCam1 && dualBoth.path2 == stereo.filePath("235959_999_P01_R.png") &&
+                stereo.exists("235959_999_P01_L.png") && stereo.exists("235959_999_P01_R.png") &&
+                stereo.exists("raw/235959_999_P01_L.png") && stereo.exists("raw/235959_999_P01_R.png") &&
+                record(stereo.filePath("235959_999_P01.json")) == json &&
+                stereo.entryList({"*.json"}, QDir::Files).size() == 2 &&
                 pair["right"].toObject()["camera_serial"] == "CAM2" &&
                 pair["left"].toObject()["original_camera_matrix"] != pair["right"].toObject()["original_camera_matrix"],
                 "dual paired output layout or metadata mismatch");
         collection::CoordinateRecord imported;
-        require(collection::loadCoordinateRecord(firstPairDir.filePath("flange.json"), imported).isEmpty() &&
+        require(collection::loadCoordinateRecord(stereo.filePath("235959_999_P01.json"), imported).isEmpty() &&
                 imported.kind == "flange", "paired flange file not recognized for coordinate import");
         QFile png(expectedCam1);
         require(png.open(QIODevice::ReadOnly) && png.read(8) == QByteArray::fromHex("89504e470d0a1a0a"),
@@ -248,31 +247,32 @@ int main(int argc, char** argv) {
         cam1.acquiring = {};
         cam2.acquiring = {};
 
-        const auto capturePair = [&](const QString& label, const auto& reader) {
+        const auto capturePair = [&](const QString& label, const auto& reader, bool raw = false) {
             return collection::captureDualAndSave(cam1, cam2, dualRoot, time,
-                {5000, 8500}, {6000, 9500}, maps, maps2, reader, cancelled, {}, {label, false});
+                {5000, 8500}, {6000, 9500}, maps, maps2, reader, cancelled, {}, {label, raw});
         };
         const auto secondPair = capturePair("P02", readPose);
-        const auto secondGroup = QFileInfo(secondPair.path1).dir();
-        require(secondPair.complete && secondGroup.exists("../pair.json") &&
-                secondGroup.exists("left.jpg") && secondGroup.exists("right.jpg") &&
-                !secondGroup.exists("raw") && !secondGroup.exists("pair.json") &&
-                !secondGroup.exists("left.json") && !secondGroup.exists("right.json") &&
-                stereo.entryList({"capture_*"}, QDir::Dirs).size() == 2,
-                "JPG or RAW selection split the shared pair record or duplicated pose");
+        require(secondPair.complete && secondPair.path1 == stereo.filePath("235959_999_P02_L.jpg") &&
+                secondPair.path2 == stereo.filePath("235959_999_P02_R.jpg") &&
+                stereo.exists("235959_999_P02_L.jpg") && stereo.exists("235959_999_P02_R.jpg") &&
+                !stereo.exists("raw/235959_999_P02_L.jpg") && !stereo.exists("raw/235959_999_P02_R.jpg") &&
+                record(stereo.filePath("235959_999_P02.json")) == json &&
+                stereo.entryList(QDir::Dirs | QDir::NoDotAndDotDot) == QStringList{"raw"} &&
+                stereo.entryList({"*.json"}, QDir::Files).size() == 3,
+                "flat pairs should share metadata and leave no per-shot directories");
         const auto conflict = capturePair("P01", readPose);
         require(!conflict.complete && conflict.path1.isEmpty() && conflict.path2.isEmpty() &&
-                conflict.message.contains("已存在") && !firstPairDir.exists("left.jpg") &&
-                firstPairDir.exists("right.png") && record(firstPairDir.filePath("flange.json")) == json,
+                conflict.message.contains("已存在") && !stereo.exists("235959_999_P01_L.jpg") &&
+                stereo.exists("235959_999_P01_R.png") && record(stereo.filePath("235959_999_P01.json")) == json,
                 "existing pair overwritten by second format");
 
         const auto mixed = collection::captureDualAndSave(cam1, cam2, dualRoot, time,
             {5000, 8500}, {6000, 9500}, maps, {}, readPose, cancelled, {}, {"P03", true});
         const QDir mixedGroup = QFileInfo(mixed.path1).dir();
-        const auto mixedPair = record(mixedGroup.filePath("../pair.json"));
+        const auto mixedPair = record(mixedGroup.filePath("pair.json"));
         require(mixed.complete && mixed.path1.contains("/stereo/frame_") &&
-                mixedGroup.exists("left.jpg") && mixedGroup.exists("right.jpg") &&
-                mixedGroup.exists("raw/left.jpg") && !mixedGroup.exists("raw/right.jpg") &&
+                mixedGroup.exists("235959_999_P03_L.jpg") && mixedGroup.exists("235959_999_P03_R.jpg") &&
+                mixedGroup.exists("raw/235959_999_P03_L.jpg") && !mixedGroup.exists("raw/235959_999_P03_R.jpg") &&
                 mixedPair["right"].toObject()["pixel_frame"] == "raw" &&
                 record(stereo.filePath("pair.json")) == pair,
                 "mixed geometry changed original calibration or duplicated an uncorrected image");
@@ -280,43 +280,58 @@ int main(int argc, char** argv) {
         cam2.incomplete = true;
         const auto dualIncomplete = capturePair("P04", readPose);
         require(!dualIncomplete.complete && dualIncomplete.path1.isEmpty() && dualIncomplete.path2.isEmpty() &&
-                !stereo.exists("capture_20261103_235959_999_P04_fused"), "incomplete cam2 saved half pair");
+                stereo.entryList({"235959_999_P04*"}).isEmpty(), "incomplete cam2 saved half pair");
         cam2.incomplete = false;
 
-        // Hold the flange RPC until both staged images exist. Block the last write
-        // or cancel to verify that no group becomes visible prematurely.
-        for (const bool cancel : {false, true}) {
+        // The pose read joins after both images are staged. Removing the right file
+        // forces publication to fail after the left file has already moved.
+        enum class Failure { Pose, Cancel, Right };
+        for (const auto failure : {Failure::Pose, Failure::Cancel, Failure::Right}) {
             bool sawStagedPair = false;
             const auto failedPair = capturePair("P05", [&] {
                 for (int i = 0; i < 5000; ++i) {
                     const auto dirs = stereo.entryList({".pending-*"}, QDir::Dirs | QDir::Hidden);
                     if (!dirs.isEmpty()) {
                         const QDir staging(stereo.filePath(dirs.first()));
-                        if (staging.exists("left.jpg") && staging.exists("right.jpg")) {
-                            sawStagedPair = !stereo.exists("capture_20261103_235959_999_P05_fused");
-                            if (cancel) cancelled = true;
-                            else require(staging.mkdir("flange.json"), "cannot block flange record");
+                        if (staging.exists("235959_999_P05_L.jpg") && staging.exists("235959_999_P05_R.jpg")) {
+                            sawStagedPair = stereo.entryList({"235959_999_P05*"}).isEmpty();
+                            if (failure == Failure::Cancel) cancelled = true;
+                            if (failure == Failure::Pose)
+                                require(staging.mkdir("235959_999_P05.json"), "cannot block flange record");
+                            if (failure == Failure::Right)
+                                require(QFile::remove(staging.filePath("235959_999_P05_R.jpg")), "cannot remove right image");
                             return pose;
                         }
                     }
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
                 throw std::runtime_error("staged pair missing");
-            });
+            }, true);
             cancelled = false;
+            const auto expected = failure == Failure::Cancel ? "已取消" :
+                                  failure == Failure::Pose ? "法兰位姿文件保存失败" : "双相机文件提交失败";
             require(sawStagedPair && !failedPair.complete && failedPair.path1.isEmpty() && failedPair.path2.isEmpty() &&
-                    failedPair.message.contains(cancel ? "已取消" : "法兰位姿文件保存失败") &&
-                    !stereo.exists("capture_20261103_235959_999_P05_fused") &&
+                    failedPair.message.contains(expected) && stereo.entryList({"235959_999_P05*"}).isEmpty() &&
+                    QDir(stereo.filePath("raw")).entryList({"235959_999_P05*"}).isEmpty() &&
                     stereo.entryList({".pending-*"}, QDir::Dirs | QDir::Hidden).isEmpty(),
                     "failed or cancelled pair became visible or left staged files");
         }
+        QFile existing(stereo.filePath("235959_999_P07_R.png"));
+        require(existing.open(QIODevice::WriteOnly) && existing.write("old") == 3, "cannot seed orphan image");
+        existing.close();
+        const auto orphan = capturePair("P07", readPose);
+        require(!orphan.complete && orphan.path1.isEmpty() && orphan.path2.isEmpty() &&
+                !stereo.exists("235959_999_P07.json") && !stereo.exists("235959_999_P07_L.jpg") &&
+                existing.open(QIODevice::ReadOnly) && existing.readAll() == "old",
+                "orphan PNG was overwritten or paired with a new JPG");
+        existing.close();
         const auto dualNoPose = collection::captureDualAndSave(
             cam1, cam2, dualRoot, time, {5000, 8500}, {6000, 9500},
             {}, {}, []() -> std::array<double, 6> { throw std::runtime_error("RPC timeout"); },
             cancelled, {}, {"P06", true});
         const auto rawGroup = QFileInfo(dualNoPose.path1).dir();
-        require(!dualNoPose.complete && rawGroup.exists("left.jpg") && rawGroup.exists("right.jpg") &&
-                !rawGroup.exists("raw") && record(rawGroup.filePath("flange.json"))["x"].isNull() &&
+        require(!dualNoPose.complete && rawGroup.exists("235959_999_P06_L.jpg") && rawGroup.exists("235959_999_P06_R.jpg") &&
+                !rawGroup.exists("raw") && record(rawGroup.filePath("235959_999_P06.json"))["x"].isNull() &&
                 dualNoPose.message.contains("RPC timeout"),
                 "dual pose RPC failure did not degrade to null or reported complete");
 

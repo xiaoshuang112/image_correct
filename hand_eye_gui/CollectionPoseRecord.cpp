@@ -111,7 +111,9 @@ QString loadCoordinateRecord(const QString& path, CoordinateRecord& result) {
             R"(^capture_\d{8}_\d{6}_\d{3}_(?:[0-9a-fA-F]{8}|P\d+)_fused(?:_undistorted)?$)");
         const QFileInfo file(path);
         const auto stem = file.completeBaseName();
-        const bool paired = stem == "flange" && capture.match(file.dir().dirName()).hasMatch();
+        static const QRegularExpression stereo(R"(^\d{6}_\d{3}_(?:[0-9a-fA-F]{8}|P\d+)$)");
+        const bool paired = (stem == "flange" && capture.match(file.dir().dirName()).hasMatch()) ||
+                            (stereo.match(stem).hasMatch() && file.dir().exists("pair.json"));
         result.kind = paired || capture.match(stem).hasMatch() || stem.startsWith("flan_") ? "flange" : "unmarked";
     }
     result.coordinates = values.join(',');

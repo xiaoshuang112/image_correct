@@ -146,6 +146,14 @@ int main(int argc, char** argv) {
         auto capture = temp.filePath("capture_20261212_181422_028_P01_fused_undistorted.json");
         require(QFile::copy(imported, capture) && collection::loadCoordinateRecord(capture, record).isEmpty()
                 && record.kind == "flange", "capture not recognized as flange");
+        const auto flat = temp.filePath("181422_028_8eb85acd.json");
+        require(QFile::copy(imported, flat) && collection::loadCoordinateRecord(flat, record).isEmpty() &&
+                record.kind == "unmarked", "unrelated timestamped file mistaken for stereo flange");
+        const auto legacyDir = temp.filePath("capture_20261212_181422_028_P01_fused");
+        const auto legacy = legacyDir + "/flange.json";
+        require(QDir().mkpath(legacyDir) && QFile::copy(imported, legacy) &&
+                collection::loadCoordinateRecord(legacy, record).isEmpty() && record.kind == "flange",
+                "legacy stereo flange no longer recognized");
         const auto parts = coordinates.split(',');
         require(parts.size() == 6 && parts[0].toDouble() == -122.22233831535885 &&
                 parts[3].toDouble() == 179.99967118142848 && parts[5].toDouble() == 0.02149207938819223,

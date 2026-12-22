@@ -648,12 +648,16 @@ struct CollectionControllerTestAccess {
         // Single-shot dual capture
         controller.capturePhoto();
         waitFor([&] { return !controller.collectionBusy(); });
-        const auto firstGroup = QFileInfo(controller.lastCapturePath()).dir();
+        const auto stereo = QFileInfo(controller.lastCapturePath()).dir();
+        const auto checkPair = [&](const QString& point, bool raw) {
+            const auto id = QFileInfo(controller.lastCapturePath()).completeBaseName().chopped(2);
+            return id.endsWith(point) && controller.lastCapturePath() == stereo.filePath(id + "_L.jpg") &&
+                   controller.lastCapturePath2() == stereo.filePath(id + "_R.jpg") &&
+                   stereo.exists(id + ".json") && stereo.exists("pair.json") &&
+                   stereo.exists("raw/" + id + "_L.jpg") == raw && stereo.exists("raw/" + id + "_R.jpg") == raw;
+        };
         require(controller.savedGroupCount() == 1 && controller.savedImageCount() == 2 &&
-                controller.lastCapturePath() == firstGroup.filePath("left.jpg") &&
-                controller.lastCapturePath2() == firstGroup.filePath("right.jpg") &&
-                firstGroup.exists("flange.json") && firstGroup.exists("../pair.json") && !firstGroup.exists("raw"),
-                "dual single-shot did not save only corrected outputs");
+                checkPair({}, false) && !stereo.exists("raw"), "dual single-shot did not save only corrected outputs");
 
         // Dual configured-point capture must NOT double-count on completion
         const QString pointsFile = QDir(paramDir).filePath("move_tcp_points.json");
@@ -671,22 +675,17 @@ struct CollectionControllerTestAccess {
                 controller.statusMessage().contains("双相机按配置采图完成 · 已保存 2/2"),
                 "dual configured capture double-counted or lost completion status");
 
-        const auto configuredGroup = QFileInfo(controller.lastCapturePath()).dir();
-        require(configuredGroup.dirName().endsWith("_P02_fused") && configuredGroup.exists("raw/left.jpg") &&
-                configuredGroup.exists("raw/right.jpg") && configuredGroup.exists("flange.json"),
-                "configured pair missing label, originals or flange");
+        require(checkPair("_P02", true), "configured pair missing label, originals or flange");
         controller.capturePhoto(true);
         waitFor([&] { return !controller.collectionBusy(); });
-        const auto rawGroup = QFileInfo(controller.lastCapturePath()).dir();
-        require(controller.savedGroupCount() == 4 && rawGroup.exists("raw/left.jpg") &&
-                rawGroup.exists("raw/right.jpg"), "dual single-shot ignored RAW option");
+        require(controller.savedGroupCount() == 4 && checkPair({}, true), "dual single-shot ignored RAW option");
 
         controller.captureNinePoints(1, 1, controller.ninePointDefaultYawOffsets(), true);
         waitFor([&] { return !controller.collectionBusy(); }, 35000);
-        const auto lastGridGroup = QFileInfo(controller.lastCapturePath()).dir();
         require(controller.savedGroupCount() == 13 && controller.savedImageCount() == 26 &&
-                lastGridGroup.dirName().endsWith("_P09_fused") && lastGridGroup.exists("raw/left.jpg") &&
-                lastGridGroup.exists("raw/right.jpg") && lastGridGroup.exists("flange.json"),
+                checkPair("_P09", true) && stereo.entryList({"*_L.jpg"}, QDir::Files).size() == 13 &&
+                stereo.entryList({"*_R.jpg"}, QDir::Files).size() == 13 &&
+                stereo.entryList({"*.json"}, QDir::Files).size() == 14,
                 "dual nine-point capture lost a pair, point label or RAW option");
 
         // Simulated cam2 failure on active cam2 preview marks cam2 unhealthy and clears ready state
