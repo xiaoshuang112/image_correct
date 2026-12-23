@@ -136,6 +136,7 @@ void CollectionController::disconnectRobot() {
                     controller->m_robotConnected = false;
                     controller->m_importedPose = {};
                     controller->m_tcpNames.clear();
+                    controller->m_cameraTcps.clear();
                     controller->m_selectedTcp.clear();
                     controller->invalidateTcpPose("机器人未连接");
                     emit controller->robotConnectedChanged();
@@ -235,10 +236,11 @@ std::function<void()> CollectionController::tcpSamplingCallback(const std::share
     if (!session) return {};
     const auto generation = m_tcpPoseGeneration;
     const auto tool = m_selectedTcp;
+    const auto camera = m_cameraTcps.value(tool);
     const QPointer<CollectionController> guard(this);
     const auto delivery = m_robotDelivery;
     const auto lastRead = std::make_shared<std::chrono::steady_clock::time_point>();
-    return [session, generation, tool, guard, delivery, lastRead] {
+    return [session, generation, tool, camera, guard, delivery, lastRead] {
         const auto start = std::chrono::steady_clock::now();
         if (session->closing || start - *lastRead < std::chrono::milliseconds(200)) return;
         *lastRead = start;
@@ -247,7 +249,7 @@ std::function<void()> CollectionController::tcpSamplingCallback(const std::share
             QString error;
             qint64 timestamp = 0;
             try {
-                const auto result = collection::readTcpPose(session->handle, tool);
+                const auto result = collection::readDisplayTcpPose(session->handle, tool, camera);
                 if (std::chrono::steady_clock::now() - start > std::chrono::milliseconds(poseFreshnessMs))
                     throw std::runtime_error("TCP 位姿读取超时，等待新数据");
                 for (double value : result.pose) values << value;

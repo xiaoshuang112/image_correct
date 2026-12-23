@@ -242,8 +242,47 @@ void CollectionController::togglePreviewCamera()
     setActivePreviewCamera(m_activePreviewCamera == 1 ? 2 : 1);
 }
 
+void CollectionController::reloadCameraTcps()
+{
+    m_cameraTcps.clear();
+    if (!m_robotConnected || !m_cameraOpened) return;
+    const auto stereo = QDir(QString::fromStdString(m_paramPath)).filePath("stereo_result.yaml");
+    const bool useStereo = QFileInfo::exists(stereo);
+    const auto endpoint = m_robotIp + ":" + QString::number(m_robotPort);
+    const auto load = [&](const QString& path) {
+        try {
+            return collection::loadCameraTcps(path, useStereo, endpoint);
+        } catch (const std::exception& error) {
+            APP_LOG_EVENT_WARNING("collection", "camera_tcp", "unavailable",
+                {{"path", path}, {"reason", QString::fromUtf8(error.what())}});
+            return QList<collection::CameraTcp>{};
+        }
+    };
+    const auto pair = useStereo ? load(stereo) : QList<collection::CameraTcp>{};
+    for (int i = 1; i <= (m_camera2Opened ? 2 : 1); ++i) {
+        const auto& serial = i == 1 ? m_camDeviceSerial : m_cam2DeviceSerial;
+        const auto tools = useStereo ? pair : load(i == 1 ? m_handEyePath : m_handEyePath2);
+        if (tools.isEmpty()) continue;
+        const auto tcp = std::find_if(tools.cbegin(), tools.cend(),
+            [&](const auto& t) { return t.serial == serial; });
+        if (tcp == tools.cend()) {
+            APP_LOG_EVENT_WARNING("collection", "camera_tcp", "serial_mismatch",
+                {{"camera", QString::number(i)}, {"serial", serial}});
+            continue;
+        }
+        QString name = QString("相机 %1 · %2").arg(i).arg(tcp->eye.isEmpty() ? "光心" : tcp->eye);
+        while (m_tcpNames.contains(name)) name += " · 只读";
+        m_cameraTcps.insert(name, *tcp);
+    }
+}
+
 void CollectionController::releaseCameraPair()
 {
+    if (!m_cameraTcps.isEmpty()) {
+        if (cameraTcpSelected()) setSelectedTcp({});
+        m_cameraTcps.clear();
+        emit tcpToolsChanged();
+    }
     if (m_previewFuture.valid()) m_previewFuture.wait();
     if (m_healthProbeFuture.valid()) m_healthProbeFuture.wait();
     if (m_camera) {
@@ -526,6 +565,8 @@ void CollectionController::openCamera()
             applyAudit(*m_camera, false);
             setStatus("相机已打开");
             applySavedLight();
+            reloadCameraTcps();
+            if (!m_cameraTcps.isEmpty()) emit tcpToolsChanged();
             APP_LOG_EVENT_INFO("camera", "camera_open", "success",
                 {{"elapsed_ms", QString::number(timer.elapsed())}, {"opened", "true"}});
         } catch (const std::exception& e) {
@@ -602,6 +643,8 @@ void CollectionController::openCamera()
         setCamera2Status("相机 2 已连接，等待首帧探活");
         setStatus("双相机已打开");
         applySavedLight();
+        reloadCameraTcps();
+        if (!m_cameraTcps.isEmpty()) emit tcpToolsChanged();
         updateDualCameraReady();
         APP_LOG_EVENT_INFO("camera", "camera_open", "dual_success",
             {{"elapsed_ms", QString::number(timer.elapsed())},

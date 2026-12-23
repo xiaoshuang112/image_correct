@@ -244,6 +244,7 @@ SharedCollectionState {
     function connectRobot() { robotConnected = true; refreshTcpTools(); tcpPoseTool = selectedTcp; tcpPoseValid = true; tcpPoseStatus = "位姿已更新" }
     function disconnectRobot() { robotConnected = false; tcpNames = []; selectedTcp = ""; tcpPoseValid = false; tcpPoseStatus = "机器人未连接" }
     property var tcpPoseValues: [100.125, -20.0, 300, 0, 179.5, 0]
+    property bool cameraTcpSelected: false
     property bool tcpPoseValid: false
     property string tcpPoseStatus: "机器人未连接"
     property string tcpPoseTimestamp: "12:34:56.100"
@@ -535,6 +536,13 @@ SharedCollectionState {
             field->forceActiveFocus(); QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
             for (const auto ch : value) QTest::keyClick(window, ch.toLatin1()); QTest::qWait(20);
         };
+        controller->setProperty("cameraTcpSelected", true); QTest::qWait(10);
+        require(item("tcpAxis0")->property("readOnly").toBool() && !item("jog0Plus")->isEnabled() &&
+                !item("manualMoveButton")->isEnabled() && item("copyPoseButton")->isEnabled() &&
+                item("savePoseButton")->isEnabled(), "virtual TCP must allow copy/save only");
+        editAxis(0, "300");
+        require(!teach->property("targetDraft").toBool(), "camera TCP accepted a draft");
+        controller->setProperty("cameraTcpSelected", false); QTest::qWait(10);
         editAxis(0, "111.25");
         const auto frozenTarget = teach->property("targetText").toString();
         controller->setProperty("tcpPoseValues", QVariantList{101.0, -21.0, 301.0, 2.0, 178.5, 3.0}); QTest::qWait(20);

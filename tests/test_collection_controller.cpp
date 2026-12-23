@@ -12,6 +12,7 @@
 #include <QDirIterator>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QElapsedTimer>
 #include <QTemporaryDir>
 #include <QSettings>
@@ -566,6 +567,110 @@ struct CollectionControllerTestAccess {
     static void tools(CollectionController& controller) {
         controller.m_tcpNames = QStringList{"ToolA", "ToolB"};
     }
+    static void verifyCameraTcp(const QString& root) {
+        QTemporaryDir param;
+        require(param.isValid(), "camera TCP fixture directory");
+        const auto stereo = param.filePath("stereo_result.yaml");
+        const auto mono = param.filePath("hand_eye_result.yaml");
+        cv::Mat left = (cv::Mat_<double>(4,4) << 0,-1,0,0.010, 1,0,0,0.020, 0,0,1,0.030, 0,0,0,1);
+        cv::Mat right = left.clone();
+        right.at<double>(1,3) += 0.030;
+        cv::Mat baseline = cv::Mat::eye(4,4,CV_64F);
+        baseline.at<double>(0,3) = -0.030;
+        auto writeStereo = [&](int passed) {
+            cv::FileStorage fs(stereo.toStdString(), cv::FileStorage::WRITE);
+            fs << "mode" << "eye_in_hand_stereo" << "passed" << passed << "translation_unit" << "m"
+               << "transform_convention" << "T_A_from_B maps B to A"
+               << "left" << "{" << "serial" << "SN1" << "}" << "right" << "{" << "serial" << "SN2" << "}"
+               << "T_flange_from_left" << left << "T_flange_from_right" << right << "T_right_from_left" << baseline;
+        };
+        CollectionController c;
+        prepare(c, root);
+        tools(c);
+        c.m_paramPath = param.path().toStdString() + "/";
+        c.m_handEyePath = mono;
+        c.m_camDeviceSerial = "SN2";
+        c.m_cam2DeviceSerial = "SN1";
+        c.m_dualCameraMode = c.m_camera2Opened = true;
+        c.m_camera2 = std::make_shared<Camera>();
+        c.m_previewActive = false;
+        auto noCamera = [&] {
+            c.reloadCameraTcps();
+            require(c.tcpNames() == c.m_tcpNames, "invalid extrinsics exposed a virtual tool");
+        };
+        noCamera();
+        writeStereo(0);
+        noCamera();
+        baseline.at<double>(0,3) *= -1;
+        writeStereo(1);
+        noCamera();
+        baseline.at<double>(0,3) *= -1;
+        writeStereo(1);
+        c.reloadCameraTcps();
+        const QString cam1 = "相机 1 · 右目", cam2 = "相机 2 · 左目";
+        require(c.tcpNames() == QStringList{"ToolA", "ToolB", cam1, cam2}, "stereo tools did not follow serials");
+        robot.pose = {100,200,300,0,0,90};
+        c.setSelectedTcp(cam2);
+        waitFor([&] { return c.tcpPoseFresh(); });
+        const auto pose = c.tcpDisplayPoseValues();
+        require(c.cameraTcpSelected() && pose.size() == 6 && std::abs(pose[0].toDouble()-80)<1e-8 &&
+                std::abs(pose[1].toDouble()-210)<1e-8 && std::abs(pose[2].toDouble()-330)<1e-8 &&
+                std::abs(std::abs(pose[5].toDouble())-180)<1e-6, "wrong transform order, units or orientation");
+        c.setOrientationMode("euler");
+        c.copyCurrentTcpCoordinates("euler");
+        require(std::abs(QApplication::clipboard()->text().split(',').first().toDouble()-80)<1e-8, "camera copy failed");
+        c.setSelectedTcp(cam1);
+        require(!c.tcpPoseValid(), "old optical centre survived tool change");
+        waitFor([&] { return c.tcpPoseFresh(); });
+        require(std::abs(c.tcpDisplayPoseValues()[0].toDouble()-50)<1e-8, "right camera offset incorrect");
+        c.moveTcpToDisplay("1,2,3,0,0,0", "axis");
+        require(!c.collectionBusy() && !c.beginTcpJog(0,1,"axis") && !c.jogActive(), "virtual camera dispatched motion");
+        {
+            std::lock_guard<std::mutex> lock(c.robotSession()->mutex);
+            robot.pose[0] += 1;
+        }
+        c.saveTcpPose("camera-test");
+        waitFor([&] { return !c.collectionBusy(); });
+        QDirIterator saved(root, {"tcp_*_camera-test.json"}, QDir::Files, QDirIterator::Subdirectories);
+        require(saved.hasNext() && c.savedPoseCount() == 1, "camera save failed");
+        QFile f(saved.next());
+        require(f.open(QIODevice::ReadOnly), "camera record unreadable");
+        const auto json = QJsonDocument::fromJson(f.readAll()).object();
+        require(json["camera_serial"] == "SN2" && json["tcp_name"] == cam1 &&
+                std::abs(json["x"].toDouble()-51)<1e-8 && std::abs(json["tcp_offset"].toArray()[1].toDouble()-50)<1e-8,
+                "camera save missed current sample, serial or flange offset");
+        collection::CoordinateRecord record;
+        require(!collection::loadCoordinateRecord(f.fileName(), record).isEmpty() && record.kind.isEmpty(),
+                "camera JSON accepted as motion target");
+        robot.createWorks = true;
+        c.refreshTcpTools();
+        waitFor([&] { return !c.collectionBusy() && c.tcpPoseFresh(); });
+        require(c.selectedTcp() == cam1 && c.cameraTcpSelected(), "refresh failed without real SDK tools");
+        robot.invalidPose = true;
+        waitFor([&] { return !c.tcpPoseValid(); });
+        c.saveTcpPose("invalid");
+        waitFor([&] { return !c.collectionBusy(); });
+        require(c.savedPoseCount() == 1, "invalid flange sample saved");
+        c.closeCamera();
+        require(c.selectedTcp().isEmpty() && c.tcpNames().isEmpty() && !c.tcpPoseValid(), "camera disconnected with stale tool");
+        require(QFile::remove(stereo), "cannot remove stereo fixture");
+        c.m_cameraOpened = true;
+        {
+            cv::FileStorage fs(mono.toStdString(), cv::FileStorage::WRITE);
+            fs << "camera_serial" << "SN1" << "T_flange_camera" << left;
+        }
+        noCamera();
+        c.m_camDeviceSerial = "SN1";
+        c.reloadCameraTcps();
+        require(c.tcpNames() == QStringList{"相机 1 · 光心"}, "mono hand-eye tool not loaded");
+        left.at<double>(0,1) = 1;
+        {
+            cv::FileStorage fs(mono.toStdString(), cv::FileStorage::WRITE);
+            fs << "camera_serial" << "SN1" << "T_flange_camera" << left;
+        }
+        noCamera();
+        require(!robot.toolReads && !robot.lines && !robot.jointMoves && !robot.unexpected, "camera used real tool/motion calls");
+    }
     static void verifyDualCameraWorkflow(const QString& root) {
         const QString paramDir = QDir(root).filePath("dual-param");
         require(QDir().mkpath(paramDir), "cannot create dual param directory");
@@ -911,6 +1016,9 @@ int main(int argc, char** argv) {
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temp.path());
         CollectionControllerTestAccess::verifyTeachPreferences();
         CollectionControllerTestAccess::verifyCoordinateImport(temp.path());
+        waitFor([&] { return robot.destroys == 1; });
+        robot.reset(); robot.stopWorks = true; robot.stopCode = sucess;
+        CollectionControllerTestAccess::verifyCameraTcp(temp.path());
         waitFor([&] { return robot.destroys == 1; });
         robot.reset(); robot.stopWorks = true; robot.stopCode = sucess;
         CollectionControllerTestAccess::verifyJointWorkflow(temp.path());

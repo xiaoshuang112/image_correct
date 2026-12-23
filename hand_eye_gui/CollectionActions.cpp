@@ -121,14 +121,6 @@ collection::FlangePose configuredTarget(const collection::FlangePose& origin, co
     return target;
 }
 
-std::array<double, 6> readFlangePose(RobotHandle handle) {
-    std::array<double, 6> pose{}, zero{};
-    const auto result = cr_get_AssignTCP_Pose(handle, zero.data(), pose.data());
-    if (result != sucess)
-        throw std::runtime_error(QString("法兰位姿读取失败（错误码 %1）").arg(result).toStdString());
-    return pose;
-}
-
 }
 
 void CollectionController::initializeCollection() {
@@ -549,7 +541,7 @@ void CollectionController::startCapture(CaptureMode mode, double xMm, double yMm
     const auto handle = m_robotHandle;
     const auto session = robotSession();
     std::function<std::array<double, 6>()> readPose;
-    if (m_robotConnected) readPose = [handle] { return readFlangePose(handle); };
+    if (m_robotConnected) readPose = [handle] { return collection::readFlangePose(handle); };
     const auto shutterTime = QDateTime::currentDateTime();
     const auto output = m_outputDirectory;
     beginCollectionOperation(false);
@@ -750,7 +742,7 @@ void CollectionController::startCapture(CaptureMode mode, double xMm, double yMm
 }
 
 void CollectionController::setSelectedTcp(const QString& name) {
-    if (m_collectionBusy || !m_robotConnected || (!name.isEmpty() && !m_tcpNames.contains(name))) return;
+    if (m_collectionBusy || !m_robotConnected || (!name.isEmpty() && !tcpNames().contains(name))) return;
     if (m_selectedTcp == name) return;
     m_importedPose = {};
     m_selectedTcp = name;
@@ -764,6 +756,8 @@ void CollectionController::setSelectedTcp(const QString& name) {
 void CollectionController::refreshTcpTools() {
     if (m_collectionBusy || !m_robotConnected) return;
     const QString previous = m_selectedTcp;
+    const auto previousSerial = m_cameraTcps.value(previous).serial;
+    m_cameraTcps.clear();
     m_importedPose = {};
     m_tcpNames.clear();
     m_selectedTcp.clear();
@@ -775,23 +769,17 @@ void CollectionController::refreshTcpTools() {
     beginCollectionOperation();
     setStatus("正在读取 TCP 列表…");
     try {
-        m_collectionThread = std::thread([this, handle, previous, session]() {
+        m_collectionThread = std::thread([this, handle, previous, previousSerial, session]() {
             auto robotLock = session->acquire(m_cancelRequested);
             if (!robotLock.owns_lock()) {
                 QMetaObject::invokeMethod(this, [this] { finishCollectionOperation("操作已取消"); }, Qt::QueuedConnection);
                 return;
             }
             collection::TcpList tools;
-            QString selected, message;
+            QString message;
             try {
                 tools = collection::readTcpList(handle);
                 if (m_cancelRequested) throw std::runtime_error("TCP 列表读取已取消");
-                selected = previous.isEmpty() ? tools.current :
-                    tools.names.contains(previous) ? previous : QString();
-                message = tools.names.isEmpty() ? "机器人未配置 TCP 工具" :
-                    QString("已加载 %1 个 TCP").arg(tools.names.size());
-                if (!tools.warning.isEmpty()) message += "；" + tools.warning;
-                if (!tools.names.isEmpty() && selected.isEmpty()) message += "；请选择 TCP 工具";
             } catch (const std::exception& error) {
                 tools = {};
                 message = QString::fromUtf8(error.what());
@@ -799,9 +787,18 @@ void CollectionController::refreshTcpTools() {
                 tools = {};
                 message = "TCP 列表读取发生未知异常";
             }
-            QMetaObject::invokeMethod(this, [this, tools, selected, message]() {
+            QMetaObject::invokeMethod(this, [this, tools, previous, previousSerial, message]() mutable {
                 m_tcpNames = tools.names;
-                m_selectedTcp = selected;
+                if (message.isEmpty()) {
+                    reloadCameraTcps();
+                    if (previous.isEmpty()) m_selectedTcp = tools.current;
+                    else if (tcpNames().contains(previous) && m_cameraTcps.value(previous).serial == previousSerial)
+                        m_selectedTcp = previous;
+                    const int count = tcpNames().size();
+                    message = count ? QString("已加载 %1 个 TCP").arg(count) : "机器人未配置 TCP 工具";
+                    if (!tools.warning.isEmpty()) message += "；" + tools.warning;
+                    if (count && m_selectedTcp.isEmpty()) message += "；请选择 TCP 工具";
+                }
                 emit tcpToolsChanged();
                 finishCollectionOperation(message);
             }, Qt::QueuedConnection);
@@ -821,7 +818,7 @@ void CollectionController::saveStandalonePoint(const QString& name, bool joint) 
     if (m_collectionBusy) return;
     const QString label = joint ? "关节角" : "TCP 坐标";
     if (!m_robotConnected) { setStatus("请先连接机器人再保存 " + label); return; }
-    if (!joint && (m_selectedTcp.isEmpty() || !m_tcpNames.contains(m_selectedTcp))) {
+    if (!joint && (m_selectedTcp.isEmpty() || !tcpNames().contains(m_selectedTcp))) {
         setStatus("请选择有效的 TCP 工具"); return;
     }
     const QString pointName = name.trimmed();
@@ -835,6 +832,7 @@ void CollectionController::saveStandalonePoint(const QString& name, bool joint) 
     const auto time = QDateTime::currentDateTime();
     const QString directory = QDir(m_outputDirectory).filePath(time.toString("yyyy-MM-dd"));
     const QString selected = m_selectedTcp;
+    const auto camera = m_cameraTcps.value(selected);
     QString fileTool;
     for (QChar c : selected)
         fileTool += c.unicode() < 32 || QStringLiteral("\\/:*?\"<>|").contains(c) ? QChar('_') : c;
@@ -845,7 +843,7 @@ void CollectionController::saveStandalonePoint(const QString& name, bool joint) 
     beginCollectionOperation();
     setStatus(joint ? QStringLiteral("正在读取关节角…") : "正在读取 TCP 坐标：" + selected + "…");
     try {
-        m_collectionThread = std::thread([this, handle, directory, base, selected, session, joint, label]() {
+        m_collectionThread = std::thread([this, handle, directory, base, selected, camera, session, joint, label]() {
             auto robotLock = session->acquire(m_cancelRequested);
             if (!robotLock.owns_lock()) {
                 QMetaObject::invokeMethod(this, [this] { finishCollectionOperation("操作已取消"); }, Qt::QueuedConnection);
@@ -859,10 +857,10 @@ void CollectionController::saveStandalonePoint(const QString& name, bool joint) 
                     if (m_cancelRequested) throw std::runtime_error("点位保存已取消");
                     message = collection::saveStandaloneJointAngles(directory, base, angles.data(), path);
                 } else {
-                    const auto tcp = collection::readTcpPose(handle, selected);
+                    const auto tcp = collection::readDisplayTcpPose(handle, selected, camera);
                     if (m_cancelRequested) throw std::runtime_error("点位保存已取消");
                     message = collection::saveStandaloneTcpPose(directory, base, tcp.pose.data(),
-                        tcp.name, tcp.offset.data(), path);
+                        tcp.name, tcp.offset.data(), path, camera.serial);
                 }
                 saved = !path.isEmpty();
                 if (saved) message = label + "已保存：" + QFileInfo(path).fileName();

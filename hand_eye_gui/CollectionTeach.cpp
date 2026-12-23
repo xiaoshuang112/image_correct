@@ -215,6 +215,9 @@ void CollectionController::startManualMotion(
     if (m_collectionBusy) return;
     const auto session = robotSession();
     if (!session) { setStatus("请先连接机器人再移动"); return; }
+    if (requiresTcp && cameraTcpSelected()) {
+        setStatus("相机光心仅支持查看、复制和保存，无法执行 TCP 移动"); return;
+    }
     if (requiresTcp && (m_selectedTcp.isEmpty() || !m_tcpNames.contains(m_selectedTcp))) {
         setStatus("请选择有效的 TCP 工具"); return;
     }

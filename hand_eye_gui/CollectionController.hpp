@@ -2,6 +2,7 @@
 #define COLLECTION_CONTROLLER_HPP
 
 #include <QObject>
+#include <QMap>
 #include <QString>
 #include <QStringList>
 #include <QImage>
@@ -22,6 +23,7 @@
 #include <future>
 
 #include "cameras/AICamera.hpp"
+#include "CameraTcp.hpp"
 #include "CollectionPoseRecord.hpp"
 #include "RobotMotionLimits.hpp"
 #include "ImageSaveFormat.hpp"
@@ -100,6 +102,7 @@ class CollectionController : public QObject
     Q_PROPERTY(QString undistortionProjection READ undistortionProjection NOTIFY collectionChanged)
     Q_PROPERTY(QString imageSaveFormat READ imageSaveFormat NOTIFY collectionChanged)
     Q_PROPERTY(QStringList tcpNames READ tcpNames NOTIFY tcpToolsChanged)
+    Q_PROPERTY(bool cameraTcpSelected READ cameraTcpSelected NOTIFY tcpToolsChanged)
     Q_PROPERTY(QString selectedTcp READ selectedTcp WRITE setSelectedTcp NOTIFY tcpToolsChanged)
     Q_PROPERTY(QString ninePointProgress READ ninePointProgress NOTIFY collectionChanged)
     Q_PROPERTY(QVariantList ninePointDefaultYawOffsets READ ninePointDefaultYawOffsets CONSTANT)
@@ -162,7 +165,8 @@ public:
     Q_INVOKABLE void saveTcpPose(const QString& name);
     Q_INVOKABLE void saveJointAngles(const QString& name);
     Q_INVOKABLE void refreshTcpTools();
-    QStringList tcpNames() const { return m_tcpNames; }
+    QStringList tcpNames() const { return m_tcpNames + m_cameraTcps.keys(); }
+    bool cameraTcpSelected() const { return m_cameraTcps.contains(m_selectedTcp); }
     QString selectedTcp() const { return m_selectedTcp; }
     QString ninePointProgress() const { return m_ninePointProgress; }
     QVariantList ninePointDefaultYawOffsets() const;
@@ -342,6 +346,7 @@ private:
     CameraConfig currentCamera2Config() const;
     bool camera2IdentityConfigured() const;
     void releaseCameraPair();
+    void reloadCameraTcps();
     void updateDualCameraReady();
     void setCamera2Status(const QString& msg);
     void setCameraHealth(int cameraIndex, bool healthy);
@@ -424,7 +429,8 @@ private:
     // 状态
     bool     m_robotConnected = false;
     bool m_robotDisconnecting = false;
-    QStringList m_tcpNames;
+    QStringList m_tcpNames; // Only SDK tools may be used for motion and coordinate import.
+    QMap<QString, collection::CameraTcp> m_cameraTcps;
     QString m_selectedTcp;
     std::shared_ptr<RobotSession> m_robotSession;
     std::shared_ptr<QObject> m_robotDelivery;

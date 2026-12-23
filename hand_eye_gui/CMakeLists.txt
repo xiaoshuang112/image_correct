@@ -27,6 +27,7 @@ set(GUI_SRCS
     ${CMAKE_CURRENT_SOURCE_DIR}/NinePointCapture.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/CollectionPoseRecord.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/RobotTcp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/CameraTcp.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ManualTcpMotion.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/CollectionImageRecord.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/CameraImageProvider.cpp

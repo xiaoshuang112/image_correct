@@ -81,6 +81,7 @@ QString loadCoordinateRecord(const QString& path, CoordinateRecord& result) {
     result = {};
     QJsonObject object;
     if (const auto error = readObject(path, object); !error.isEmpty()) return error;
+    if (object.contains("camera_serial")) return "相机光心坐标仅供记录，不能导入为移动目标";
     const bool joint = std::any_of(std::begin(jointKeys), std::end(jointKeys),
         [&](const char* key) { return object.contains(QLatin1String(key)); });
     const bool named = object.contains("tcp_name") || object.contains("tcp_offset");
@@ -126,7 +127,8 @@ QString saveFlangePoseRecord(const QString& imagePath, const double* pose) {
     return error.isEmpty() ? QString{} : "法兰位姿文件保存失败：" + error;
 }
 QString saveStandaloneTcpPose(const QString& directoryPath, const QString& base, const double* pose,
-                             const QString& tcpName, const double* tcpOffset, QString& savedPath) {
+                             const QString& tcpName, const double* tcpOffset, QString& savedPath,
+                             const QString& cameraSerial) {
     savedPath.clear();
     if (!pose || !std::all_of(pose, pose + 6, [](double v) { return std::isfinite(v); }))
         return "位姿无效，未保存点位";
@@ -135,6 +137,7 @@ QString saveStandaloneTcpPose(const QString& directoryPath, const QString& base,
         return "TCP 名称或偏移无效，未保存点位";
     QJsonObject values = poseValues(pose);
     values.insert("tcp_name", tcpName);
+    if (!cameraSerial.isEmpty()) values.insert("camera_serial", cameraSerial);
     QJsonArray offset;
     for (int i = 0; i < 6; ++i) offset.append(tcpOffset[i]);
     values.insert("tcp_offset", offset);

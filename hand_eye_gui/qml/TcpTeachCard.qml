@@ -31,7 +31,8 @@ CollectCard {
     property string importedKind: ""
     property string pendingCoordinates: ""
     readonly property bool flange: importedKind === "flange"
-    readonly property bool targetReady: flange ? controller.robotConnected : poseReady
+    readonly property bool cameraTcp: controller.cameraTcpSelected
+    readonly property bool targetReady: flange ? controller.robotConnected : poseReady && !cameraTcp
     readonly property bool choosing: typeDialog.visible
     readonly property bool compact: width < 940
     readonly property int actionsWidth: docked ? Math.max(124, px(224)) : compact ? 162 : width < 1120 ? 194 : 232
@@ -58,8 +59,8 @@ CollectCard {
     readonly property string targetText: draftTexts.join(",")
     readonly property var parsed: controller.parseTcpTarget(targetText)
     readonly property bool speedsValid: linearSpeed.acceptableInput && angularSpeed.acceptableInput && Number(linearSpeed.text) > 0 && Number(angularSpeed.text) > 0
-    readonly property bool canJog: poseReady && !targetDraft && !jointTargetPending && !choosing && !locked && !jogHeld && speedsValid && windowReady && pageVisible
-    readonly property string reason: controller.motionFault ? "停止尚未确认，请重试停止" : locked ? controller.manualMoveProgress || "操作进行中" : !controller.robotConnected ? "连接机器人后可示教" : !controller.selectedTcp ? "请选择 TCP 工具" : !poseReady ? controller.tcpPoseStatus || "位姿已过期，等待新数据" : !speedsValid ? "请填写有效的手动速度" : targetDraft ? parsed.valid ? "目标待执行 · 长按微调已暂停" : "请输入六个有效目标数值" : "长按 ± 250 ms 开始微调，松开停止 · BASE"
+    readonly property bool canJog: !cameraTcp && poseReady && !targetDraft && !jointTargetPending && !choosing && !locked && !jogHeld && speedsValid && windowReady && pageVisible
+    readonly property string reason: controller.motionFault ? "停止尚未确认，请重试停止" : locked ? controller.manualMoveProgress || "操作进行中" : !controller.robotConnected ? "连接机器人后可示教" : !controller.selectedTcp ? "请选择 TCP 工具" : !poseReady ? controller.tcpPoseStatus || "位姿已过期，等待新数据" : cameraTcp ? "相机光心坐标只读" : !speedsValid ? "请填写有效的手动速度" : targetDraft ? parsed.valid ? "目标待执行 · 长按微调已暂停" : "请输入六个有效目标数值" : "长按 ± 250 ms 开始微调，松开停止 · BASE"
     readonly property int baseHeight: docked ? Math.max(110, px(176)) : compact ? 150 : 174
     padding: docked ? px(15) : compact ? 8 : 12
     horizontalPadding: docked ? px(20) : padding
@@ -67,7 +68,7 @@ CollectCard {
     implicitHeight: baseHeight + (targetDraft || jointTargetPending || feedback ? (docked ? Math.max(30, px(48)) : 25) : 0)
     function format(value) { return Number(value).toFixed(2) }
     function beginEdit(axis, value) {
-        if (importedKind || jointTargetPending) return
+        if (cameraTcp || importedKind || jointTargetPending) return
         var next = targetDraft ? draftTexts.slice() : actualValues.map(function(v) { return Number(v).toString() })
         while (next.length < 6) next.push("")
         next[axis] = value
@@ -203,7 +204,7 @@ CollectCard {
                     onClicked: { card.loadPose(card.pendingCoordinates, "flange", ""); typeDialog.accept() }
                 }
                 CollectButton {
-                    text: "当前 TCP"; objectName: "chooseCurrentTcp"; enabled: card.poseReady
+                    text: "当前 TCP"; objectName: "chooseCurrentTcp"; enabled: card.poseReady && !card.cameraTcp
                     onClicked: { card.loadPose(card.pendingCoordinates, "tcp", card.controller.selectedTcp); typeDialog.accept() }
                 }
             }
@@ -369,7 +370,7 @@ CollectCard {
             Row {
                 anchors.verticalCenter: parent.verticalCenter; x: card.px(15); spacing: card.px(10)
                 CollectIcon { glyph: "move"; width: card.px(22); height: width; anchors.verticalCenter: parent.verticalCenter }
-                HmiText { text: "长按 ± 微调，松开停止"; font.pixelSize: card.smallSize }
+                HmiText { text: card.cameraTcp ? "光心坐标 · 仅供查看和保存" : "长按 ± 微调，松开停止"; font.pixelSize: card.smallSize }
             }
         }
     }
@@ -416,7 +417,7 @@ CollectCard {
             objectName: "teachAxes"; Layout.fillWidth: true; Layout.fillHeight: true; spacing: card.axisSpacing
             Column {
                 Layout.preferredWidth: card.headingWidth
-                HmiText { text: card.flange ? "法兰" : "TCP"; font.pixelSize: card.titleSize; color: card.targetDraft ? Theme.warningText : Theme.ink; font.weight: Font.DemiBold }
+                HmiText { text: card.flange ? "法兰" : card.cameraTcp ? "光心" : "TCP"; font.pixelSize: card.titleSize; color: card.targetDraft ? Theme.warningText : Theme.ink; font.weight: Font.DemiBold }
                 HmiText { text: card.targetDraft ? "目标" : "BASE"; font.pixelSize: card.smallSize }
             }
             Repeater {
@@ -453,7 +454,7 @@ CollectCard {
                             font.pixelSize: card.docked ? Math.max(12, Math.min(card.px(30), Math.floor(width / 4.7))) : width < 62 ? 11 : width < 75 ? 13 : 14
                             padding: 1; leftPadding: 1; rightPadding: 1
                             enabled: !card.locked && !card.jogHeld && (card.poseReady || card.targetDraft)
-                            readOnly: !!card.importedKind || card.jointTargetPending
+                            readOnly: card.cameraTcp || !!card.importedKind || card.jointTargetPending
                             draft: card.targetDraft
                             invalid: card.targetDraft && (text.trim() === "" || !isFinite(Number(text)))
                             onTextEdited: card.beginEdit(axisCard.axis, text)
@@ -461,7 +462,7 @@ CollectCard {
                             Keys.onEnterPressed: event.accepted = true
                             Keys.onSpacePressed: event.accepted = true
                             ToolTip.visible: hovered
-                            ToolTip.text: card.targetDraft ? "目标 · " + card.draftTexts[axisCard.axis] : "当前坐标 · 编辑后冻结六个目标值"
+                            ToolTip.text: card.targetDraft ? "目标 · " + card.draftTexts[axisCard.axis] : card.cameraTcp ? "当前相机光心 · BASE 坐标" : "当前坐标 · 编辑后冻结六个目标值"
                         }
                         Repeater {
                             model: [-1, 1]
@@ -526,14 +527,14 @@ CollectCard {
                         id: savePose; parent: card.docked ? railSavePose : inlineSavePose; anchors.fill: parent
                         objectName: "savePoseButton"; glyph: "save"; small: !card.docked; leftPadding: 6
                         text: card.docked ? "保存当前 TCP 坐标" : card.width >= 1120 ? "保存" : ""; font.pixelSize: card.bodySize
-                        enabled: !card.locked && !card.jogHeld && card.tcpReady && !card.flange
+                        enabled: !card.locked && !card.jogHeld && card.tcpReady && !card.flange && (!card.cameraTcp || card.poseReady)
                         ToolTip.visible: hovered; ToolTip.text: "保存当前 TCP"
                         onClicked: card.savePoseRequested()
                     }
                 }
                 CollectButton {
                     objectName: "manualMoveButton"; small: true; primary: enabled
-                    text: card.flange ? "移动到目标法兰" : card.importedKind ? "移动到目标 TCP" : "移动到坐标"
+                    text: card.flange ? "移动到目标法兰" : card.cameraTcp ? "相机坐标只读" : card.importedKind ? "移动到目标 TCP" : "移动到坐标"
                     Layout.fillWidth: true; leftPadding: 3; font.pixelSize: card.compact ? 11 : card.bodySize
                     implicitHeight: card.docked ? card.jogHeight : 32
                     enabled: !card.locked && !card.jogHeld && card.targetDraft && card.parsed.valid && card.targetReady && card.speedsValid
